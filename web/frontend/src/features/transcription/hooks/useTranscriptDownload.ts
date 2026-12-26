@@ -1,4 +1,5 @@
 import type { Transcript } from "@/features/transcription/hooks/useAudioDetail";
+import { toMarkdown, toVTT } from "@/lib/transcriptFormat";
 
 export function useTranscriptDownload() {
 
@@ -141,5 +142,20 @@ export function useTranscriptDownload() {
         downloadFile(JSON.stringify(jsonData, null, 2), `${filenameBase}.json`, 'application/json');
     };
 
-    return { downloadSRT, downloadTXT, downloadJSON };
+    const downloadVTT = (transcript: Transcript, filenameBase: string, speakerMappings: Record<string, string>) => {
+        if (!transcript) return;
+        downloadFile(toVTT(transcript, speakerMappings), `${filenameBase}.vtt`, 'text/vtt');
+    };
+
+    const downloadMarkdown = (
+        transcript: Transcript,
+        filenameBase: string,
+        speakerMappings: Record<string, string>,
+        summary?: string
+    ) => {
+        if (!transcript) return;
+        downloadFile(toMarkdown(transcript, filenameBase, speakerMappings, summary), `${filenameBase}.md`, 'text/markdown');
+    };
+
+    return { downloadSRT, downloadTXT, downloadJSON, downloadVTT, downloadMarkdown };
 }

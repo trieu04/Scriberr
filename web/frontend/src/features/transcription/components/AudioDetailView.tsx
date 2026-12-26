@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate } from "react-router-dom";
-import { MoreVertical, Edit2, Activity, FileText, Bot, Check, Loader2, List, AlignLeft, ArrowDownCircle, StickyNote, MessageCircle, FileImage, FileJson, Clock, AlertCircle, Users } from "lucide-react";
+import { MoreVertical, Edit2, Activity, FileText, Bot, Check, Loader2, ArrowDownCircle, StickyNote, MessageCircle, Clock, AlertCircle, Users } from "lucide-react";
 import { Header } from "@/components/Header";
 
 import { Button } from "@/components/ui/button";
@@ -14,13 +14,18 @@ import { cn } from "@/lib/utils";
 // Custom Hooks
 import { useAudioDetail, useUpdateTitle, useTranscript, type TranscriptSegment } from "@/features/transcription/hooks/useAudioDetail";
 import { useSpeakerMappings } from "@/features/transcription/hooks/useTranscriptionSpeakers";
-import { useTranscriptDownload } from "@/features/transcription/hooks/useTranscriptDownload";
+import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/features/auth/hooks/useAuth";
+import { TranscribeDDialog } from "@/components/TranscribeDDialog";
+import type { WhisperXParams } from "@/lib/profiles";
+import type { TranscriptMode } from "@/lib/transcriptFormat";
 
 // Sub-components
 import { TranscriptSection } from "./audio-detail/TranscriptSection";
 import { ExecutionInfoDialog } from "./audio-detail/ExecutionInfoDialog";
 import { LogsDialog } from "./audio-detail/LogsDialog";
 import { SummaryDialog } from "./audio-detail/SummaryDialog";
+import { TranscriptStatusPanel } from "./audio-detail/TranscriptStatusPanel";
 import { ChatSidePanel } from "./ChatSidePanel";
 import { useIsMobile } from "@/hooks/use-mobile";
 
@@ -44,12 +49,12 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     const [newTitle, setNewTitle] = useState("");
 
     // Lifted Transcript State
-    const [transcriptMode, setTranscriptMode] = useState<"compact" | "expanded">("compact");
+    const [transcriptMode, setTranscriptMode] = useState<TranscriptMode>("conversation");
     const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
     const [notesOpen, setNotesOpen] = useState(false);
     const [speakerRenameOpen, setSpeakerRenameOpen] = useState(false);
-    const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
-    const [downloadFormat, setDownloadFormat] = useState<'txt' | 'json'>('txt');
+    const [transcribeOpen, setTranscribeOpen] = useState(false);
+    const [transcribeLoading, setTranscribeLoading] = useState(false);
 
     // Dialog States
     const [executionDialogOpen, setExecutionDialogOpen] = useState(false);
@@ -63,8 +68,8 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     const { data: transcript } = useTranscript(audioId || "", true);
     const { data: speakerMappings = {} } = useSpeakerMappings(audioId || "", true);
 
-    // Download Logic
-    const { downloadSRT } = useTranscriptDownload();
+    const queryClient = useQueryClient();
+    const { getAuthHeaders } = useAuth();
 
     // State for Split View
     const [chatOpen, setChatOpen] = useState(false);
@@ -124,6 +129,25 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
             updateTitle(newTitle);
         }
         setIsEditingTitle(false);
+    };
+
+    const handleStartTranscription = async (params: WhisperXParams) => {
+        if (!audioId) return;
+        setTranscribeLoading(true);
+        try {
+            const res = await fetch(`/api/v1/transcription/${audioId}/start`, {
+                method: "POST",
+                headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+                body: JSON.stringify(params),
+            });
+            if (!res.ok) throw new Error(await res.text());
+            setTranscribeOpen(false);
+            queryClient.invalidateQueries({ queryKey: ["audio", audioId] });
+        } catch {
+            alert("Could not start the transcription. Check the profile and try again.");
+        } finally {
+            setTranscribeLoading(false);
+        }
     };
 
     const handleSeek = (time: number) => {
@@ -297,18 +321,6 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                                 </DropdownMenuTrigger>
                                                 <DropdownMenuContent align="end" className="w-56 glass-card rounded-[var(--radius-card)] shadow-[var(--shadow-float)] border-[var(--border-subtle)] p-1.5">
                                                     {/* ... (Menu Items same as before, update handlers) ... */}
-                                                    {/* Only show timeline view toggle if transcript has word-level timestamps */}
-                                                    {transcript?.word_segments && transcript.word_segments.length > 0 ? (
-                                                        <DropdownMenuItem onClick={() => setTranscriptMode(transcriptMode === 'compact' ? 'expanded' : 'compact')} className="rounded-[8px] cursor-pointer">
-                                                            {transcriptMode === 'compact' ? <List className="mr-2 h-4 w-4 opacity-70" /> : <AlignLeft className="mr-2 h-4 w-4 opacity-70" />}
-                                                            {transcriptMode === 'compact' ? 'Timeline View' : 'Compact View'}
-                                                        </DropdownMenuItem>
-                                                    ) : (
-                                                        <DropdownMenuItem disabled className="rounded-[8px] opacity-50 cursor-not-allowed">
-                                                            <List className="mr-2 h-4 w-4 opacity-70" />
-                                                            Timeline View (No timestamps)
-                                                        </DropdownMenuItem>
-                                                    )}
                                                     <DropdownMenuItem onClick={() => setAutoScrollEnabled(!autoScrollEnabled)} className="rounded-[8px] cursor-pointer">
                                                         <ArrowDownCircle className={cn("mr-2 h-4 w-4 opacity-70", autoScrollEnabled && "text-[var(--brand-solid)]")} />
                                                         Auto Scroll {autoScrollEnabled ? 'On' : 'Off'}
@@ -330,16 +342,6 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                                     )}
                                                     <DropdownMenuItem onClick={() => setSummaryDialogOpen(true)} className="rounded-[8px] cursor-pointer text-[var(--brand-solid)] focus:text-[var(--brand-solid)] focus:bg-[var(--brand-light)]">
                                                         <Bot className="mr-2 h-4 w-4" /> AI Summary
-                                                    </DropdownMenuItem>
-                                                    <DropdownMenuSeparator className="bg-[var(--border-subtle)] my-1" />
-                                                    <DropdownMenuItem onClick={() => transcript && downloadSRT(transcript, audioFile?.title || 'transcript', speakerMappings)} className="rounded-[8px] cursor-pointer">
-                                                        <FileImage className="mr-2 h-4 w-4 opacity-70" /> Download SRT
-                                                    </DropdownMenuItem>
-                                                    <DropdownMenuItem onClick={() => { setDownloadFormat('txt'); setDownloadDialogOpen(true); }} className="rounded-[8px] cursor-pointer">
-                                                        <AlignLeft className="mr-2 h-4 w-4 opacity-70" /> Download Text
-                                                    </DropdownMenuItem>
-                                                    <DropdownMenuItem onClick={() => { setDownloadFormat('json'); setDownloadDialogOpen(true); }} className="rounded-[8px] cursor-pointer">
-                                                        <FileJson className="mr-2 h-4 w-4 opacity-70" /> Download JSON
                                                     </DropdownMenuItem>
                                                     <DropdownMenuSeparator className="bg-[var(--border-subtle)] my-1" />
                                                     <DropdownMenuItem onClick={() => setExecutionDialogOpen(true)} className="rounded-[8px] cursor-pointer">
@@ -365,7 +367,12 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                     </div>
                                 </div>
 
-                                {/* Transcript */}
+                                {/* Transcript, or what to do while there isn't one */}
+                                <TranscriptStatusPanel
+                                    audioFile={audioFile}
+                                    onTranscribe={() => setTranscribeOpen(true)}
+                                    onViewLogs={() => setLogsDialogOpen(true)}
+                                />
                                 <TranscriptSectionWrapper
                                     audioId={audioId}
                                     currentTime={currentTime}
@@ -373,14 +380,14 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                     transcript={transcript}
                                     speakerMappings={speakerMappings}
                                     transcriptMode={transcriptMode}
+                                    onTranscriptModeChange={setTranscriptMode}
+                                    audioTitle={audioFile.title || ""}
+                                    onOpenSummary={() => setSummaryDialogOpen(true)}
                                     autoScrollEnabled={autoScrollEnabled}
                                     notesOpen={notesOpen}
                                     setNotesOpen={handleSetNotesOpen}
                                     speakerRenameOpen={speakerRenameOpen}
                                     setSpeakerRenameOpen={setSpeakerRenameOpen}
-                                    downloadDialogOpen={downloadDialogOpen}
-                                    setDownloadDialogOpen={setDownloadDialogOpen}
-                                    downloadFormat={downloadFormat}
                                     isPlaying={isPlaying}
                                 />
                             </div>
@@ -433,6 +440,13 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                 audioId={audioId}
                 isOpen={logsDialogOpen}
                 onClose={setLogsDialogOpen}
+            />
+            <TranscribeDDialog
+                open={transcribeOpen}
+                onOpenChange={setTranscribeOpen}
+                onStartTranscription={handleStartTranscription}
+                loading={transcribeLoading}
+                multiTrack={!!audioFile.is_multi_track}
             />
             <SummaryDialog
                 audioId={audioId}

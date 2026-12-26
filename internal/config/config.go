@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"scriberr/pkg/logger"
@@ -41,6 +42,10 @@ type Config struct {
 
 	// Hugging Face configuration
 	HFToken string
+
+	// Import from link
+	ImportAllowPrivateURLs bool  // allow links that resolve to LAN/localhost addresses
+	ImportMaxBytes         int64 // size limit for one downloaded file
 }
 
 // Load loads configuration from environment variables and .env file
@@ -70,7 +75,18 @@ func Load() *Config {
 		SecureCookies:  getEnv("SECURE_COOKIES", defaultSecure) == "true",
 		OpenAIAPIKey:   getEnv("OPENAI_API_KEY", ""),
 		HFToken:        getEnv("HF_TOKEN", ""),
+
+		ImportAllowPrivateURLs: getEnv("IMPORT_ALLOW_PRIVATE_URLS", "false") == "true",
+		ImportMaxBytes:         getEnvInt64("IMPORT_MAX_MB", 4096) * 1024 * 1024,
 	}
+}
+
+// getEnvInt64 reads an integer environment variable, falling back on bad input.
+func getEnvInt64(key string, defaultValue int64) int64 {
+	if v, err := strconv.ParseInt(getEnv(key, ""), 10, 64); err == nil && v > 0 {
+		return v
+	}
+	return defaultValue
 }
 
 // IsProduction returns true if the environment is production

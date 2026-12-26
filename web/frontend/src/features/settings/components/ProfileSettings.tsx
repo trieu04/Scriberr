@@ -1,36 +1,34 @@
 import { useState, useCallback, useEffect } from "react";
-import { Button } from "@/components/ui/button";
+import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { ProfilesTable } from "./ProfilesTable";
+import { ProfileCards } from "./ProfileCards";
 import { TranscriptionConfigDialog, type WhisperXParams } from "@/components/TranscriptionConfigDialog";
 import { useAuth } from "@/features/auth/hooks/useAuth";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useTranscriptionProfiles, useDefaultProfile } from "@/features/transcription/hooks/useAudioFiles";
+import type { TranscriptionProfile } from "@/lib/profiles";
 import { Settings } from "lucide-react";
-
-interface TranscriptionProfile {
-	id: string;
-	name: string;
-	description?: string;
-	is_default: boolean;
-	parameters: WhisperXParams;
-	created_at: string;
-	updated_at: string;
-}
 
 interface UserSettings {
 	auto_transcription_enabled: boolean;
 	default_profile_id?: string;
 }
 
+type ProfileDialogState =
+	| { mode: "create" }
+	| { mode: "edit"; profile: TranscriptionProfile }
+	| { mode: "duplicate"; profile: TranscriptionProfile };
+
+type ProfilePayload = WhisperXParams & { profileName?: string; profileDescription?: string };
+
 export function ProfileSettings() {
-	const [profileDialogOpen, setProfileDialogOpen] = useState(false);
-	const [editingProfile, setEditingProfile] = useState<TranscriptionProfile | null>(null);
-	const [refreshTrigger, setRefreshTrigger] = useState(0);
-	const [profiles, setProfiles] = useState<TranscriptionProfile[]>([]);
-	const [defaultProfile, setDefaultProfile] = useState<TranscriptionProfile | null>(null);
-	const [isLoadingProfiles, setIsLoadingProfiles] = useState(true);
 	const { getAuthHeaders } = useAuth();
+	const queryClient = useQueryClient();
+	const [searchParams, setSearchParams] = useSearchParams();
+	const { data: profiles = [], isLoading: isLoadingProfiles } = useTranscriptionProfiles();
+	const { data: defaultProfile } = useDefaultProfile();
+	const [dialog, setDialog] = useState<ProfileDialogState | null>(null);
 
 	// User settings state
 	const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
@@ -38,69 +36,20 @@ export function ProfileSettings() {
 	const [error, setError] = useState("");
 	const [success, setSuccess] = useState("");
 
-	// Load profiles and default profile
-	const loadProfiles = useCallback(async () => {
-		try {
-			setIsLoadingProfiles(true);
+	const refreshProfiles = useCallback(
+		() => queryClient.invalidateQueries({ queryKey: ["transcriptionProfiles"] }),
+		[queryClient],
+	);
 
-			// Load all profiles
-			const profilesRes = await fetch('/api/v1/profiles', {
-				headers: getAuthHeaders()
-			});
-			if (profilesRes.ok) {
-				const profilesData = await profilesRes.json();
-				setProfiles(profilesData);
-			}
-
-			// Load user's default profile
-			const defaultRes = await fetch('/api/v1/user/default-profile', {
-				headers: getAuthHeaders()
-			});
-			if (defaultRes.ok) {
-				const defaultData = await defaultRes.json();
-				setDefaultProfile(defaultData);
-			} else if (defaultRes.status === 404) {
-				// No default profile set, that's okay
-				setDefaultProfile(null);
-			}
-		} catch (error) {
-			console.error('Failed to load profiles:', error);
-		} finally {
-			setIsLoadingProfiles(false);
-		}
-	}, [getAuthHeaders]);
-
-	// Handle default profile change
-	const handleDefaultProfileChange = useCallback(async (profileId: string) => {
-		try {
-			const res = await fetch('/api/v1/user/default-profile', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					...getAuthHeaders()
-				},
-				body: JSON.stringify({ profile_id: profileId })
-			});
-
-			if (res.ok) {
-				// Update local state
-				const selectedProfile = profiles.find(p => p.id === profileId);
-				setDefaultProfile(selectedProfile || null);
-			} else {
-				const error = await res.text();
-				console.error('Failed to set default profile:', error);
-				alert('Failed to set default profile');
-			}
-		} catch (error) {
-			console.error('Failed to set default profile:', error);
-			alert('Failed to set default profile');
-		}
-	}, [profiles, getAuthHeaders]);
-
-	// Load profiles on component mount and when refresh trigger changes
+	// "/settings?new=1" (from the profile picker) opens the creator directly
 	useEffect(() => {
-		loadProfiles();
-	}, [loadProfiles, refreshTrigger]);
+		if (searchParams.get("new") === "1") {
+			setDialog({ mode: "create" });
+			const next = new URLSearchParams(searchParams);
+			next.delete("new");
+			setSearchParams(next, { replace: true });
+		}
+	}, [searchParams, setSearchParams]);
 
 	// Load user settings on component mount
 	useEffect(() => {
@@ -157,71 +106,69 @@ export function ProfileSettings() {
 		}
 	};
 
-	const handleCreateProfile = useCallback(() => {
-		setEditingProfile(null);
-		setProfileDialogOpen(true);
-	}, []);
 
-	const handleEditProfile = useCallback((profile: TranscriptionProfile) => {
-		setEditingProfile(profile);
-		setProfileDialogOpen(true);
-	}, []);
-
-	const handleProfileSaved = useCallback(async (payload: WhisperXParams & { profileName?: string; profileDescription?: string }) => {
-		try {
-			const name = (payload.profileName || "").trim();
-			const description = (payload.profileDescription || "").trim();
-			if (!name) {
-				alert("Profile name is required");
-				return;
-			}
-
-			// eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any
-			const { profileName: _pn, profileDescription: _pd, ...paramRest } = payload as any;
-			const body = {
-				name,
-				description: description || undefined,
-				parameters: paramRest as WhisperXParams,
-			};
-
-			let res: Response;
-			if (editingProfile) {
-				// Preserve current default flag unless changed elsewhere
-				res = await fetch(`/api/v1/profiles/${editingProfile.id}`, {
-					method: "PUT",
-					headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-					body: JSON.stringify({
-						...body,
-						id: editingProfile.id,
-						is_default: editingProfile.is_default,
-					}),
-				});
-			} else {
-				res = await fetch(`/api/v1/profiles`, {
-					method: "POST",
-					headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-					body: JSON.stringify(body),
-				});
-			}
-
-			if (!res.ok) {
-				const text = await res.text();
-				alert(`Failed to save profile: ${res.status} ${text}`);
-				return;
-			}
-
-			setRefreshTrigger((prev) => prev + 1);
-			setProfileDialogOpen(false);
-			setEditingProfile(null);
-		} catch (e) {
-			console.error("Failed to save profile", e);
-			alert("Failed to save profile");
+	const handleMakeDefault = useCallback(async (profile: TranscriptionProfile) => {
+		setError("");
+		const res = await fetch("/api/v1/user/default-profile", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+			body: JSON.stringify({ profile_id: profile.id }),
+		});
+		if (res.ok) {
+			setSuccess(`"${profile.name}" is now the default profile.`);
+			refreshProfiles();
+		} else {
+			setError("Couldn't set the default profile.");
 		}
-	}, [editingProfile, getAuthHeaders]);
+	}, [getAuthHeaders, refreshProfiles]);
 
-	const handleProfileChange = useCallback(() => {
-		setRefreshTrigger((prev) => prev + 1);
-	}, []);
+	const handleDelete = useCallback(async (profile: TranscriptionProfile) => {
+		setError("");
+		const res = await fetch(`/api/v1/profiles/${profile.id}`, {
+			method: "DELETE",
+			headers: getAuthHeaders(),
+		});
+		if (res.ok) {
+			setSuccess(`Deleted "${profile.name}".`);
+			refreshProfiles();
+		} else {
+			setError(`Couldn't delete "${profile.name}".`);
+		}
+	}, [getAuthHeaders, refreshProfiles]);
+
+	const handleProfileSaved = useCallback(async (payload: ProfilePayload) => {
+		if (!dialog) return;
+		const name = (payload.profileName || "").trim();
+		const description = (payload.profileDescription || "").trim();
+		if (!name) return;
+
+		// eslint-disable-next-line @typescript-eslint/no-unused-vars
+		const { profileName: _pn, profileDescription: _pd, ...parameters } = payload;
+		const body = { name, description: description || undefined, parameters };
+
+		const editing = dialog.mode === "edit" ? dialog.profile : null;
+		const res = editing
+			? await fetch(`/api/v1/profiles/${editing.id}`, {
+				method: "PUT",
+				headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+				body: JSON.stringify({ ...body, id: editing.id, is_default: editing.is_default }),
+			})
+			: await fetch(`/api/v1/profiles`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+				body: JSON.stringify(body),
+			});
+
+		if (!res.ok) {
+			const data = await res.json().catch(() => ({}));
+			setError(data.error || `Couldn't save the profile (${res.status}).`);
+			return;
+		}
+		setError("");
+		setSuccess(editing ? `Saved "${name}".` : `Created "${name}".`);
+		setDialog(null);
+		refreshProfiles();
+	}, [dialog, getAuthHeaders, refreshProfiles]);
 
 	return (
 		<div className="space-y-6">
@@ -262,7 +209,7 @@ export function ProfileSettings() {
 								Automatic Transcription on Upload
 							</Label>
 							<p className="text-sm text-[var(--text-secondary)] mt-1">
-								When enabled, uploaded audio files will automatically be queued for transcription using your default profile.
+								Queues files uploaded through the API or CLI with your default profile. In the app, choose this in the Import dialog each time.
 							</p>
 						</div>
 						<Switch
@@ -277,84 +224,36 @@ export function ProfileSettings() {
 
 			{/* Transcription Profiles */}
 			<div className="bg-[var(--bg-main)]/50 border border-[var(--border-subtle)] rounded-[var(--radius-card)] p-4 sm:p-6 shadow-sm">
-				<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-0 mb-4">
-					<div>
-						<h3 className="text-lg font-medium text-[var(--text-primary)]">
-							Transcription Profiles
-						</h3>
-						<p className="text-sm text-[var(--text-secondary)] mt-1">
-							Manage your saved transcription configurations for quick access.
-						</p>
-					</div>
-					<Button
-						onClick={handleCreateProfile}
-						className="!bg-[var(--brand-gradient)] hover:!opacity-90 !text-black dark:!text-white shadow-lg shadow-orange-500/20 border-none"
-					>
-						Create New Profile
-					</Button>
+				<div className="mb-4">
+					<h3 className="text-lg font-medium text-[var(--text-primary)]">Transcription profiles</h3>
+					<p className="text-sm text-[var(--text-secondary)] mt-1">
+						A profile is a saved set of model, language and speaker settings. The default one is picked first when you import or transcribe.
+					</p>
 				</div>
 
-				{/* Default Profile Selection */}
-				<div className="mb-6 p-4 bg-[var(--bg-card)] rounded-lg border border-[var(--border-subtle)]">
-					<div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-						<div className="flex-1">
-							<label className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-								Default Profile
-							</label>
-							<p className="text-xs text-[var(--text-secondary)]">
-								The profile to use by default when starting new transcriptions.
-							</p>
-						</div>
-						<div className="w-full sm:w-64">
-							<Select
-								value={defaultProfile?.id || ""}
-								onValueChange={handleDefaultProfileChange}
-								disabled={isLoadingProfiles || profiles.length === 0}
-							>
-								<SelectTrigger className="bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-primary)]">
-									<SelectValue
-										placeholder={
-											isLoadingProfiles
-												? "Loading..."
-												: profiles.length === 0
-													? "No profiles available"
-													: "Select default profile"
-										}
-									/>
-								</SelectTrigger>
-								<SelectContent className="bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)]">
-									{profiles.map((profile) => (
-										<SelectItem key={profile.id} value={profile.id} className="focus:bg-[var(--bg-secondary)] focus:text-[var(--text-primary)]">
-											{profile.name}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-					</div>
-				</div>
-
-				<ProfilesTable
-					refreshTrigger={refreshTrigger}
-					onProfileChange={handleProfileChange}
-					onEditProfile={handleEditProfile}
-					onCreateProfile={handleCreateProfile}
+				<ProfileCards
+					profiles={profiles}
+					defaultProfileId={defaultProfile?.id ?? profiles.find((p) => p.is_default)?.id}
+					loading={isLoadingProfiles}
+					onCreate={() => setDialog({ mode: "create" })}
+					onEdit={(profile) => setDialog({ mode: "edit", profile })}
+					onDuplicate={(profile) => setDialog({ mode: "duplicate", profile })}
+					onMakeDefault={handleMakeDefault}
+					onDelete={handleDelete}
 				/>
 			</div>
 
 			<TranscriptionConfigDialog
-				open={profileDialogOpen}
-				onOpenChange={(open) => {
-					setProfileDialogOpen(open);
-					if (!open) {
-						setEditingProfile(null);
-					}
-				}}
+				open={!!dialog}
+				onOpenChange={(open) => { if (!open) setDialog(null); }}
 				onStartTranscription={handleProfileSaved}
 				isProfileMode={true}
-				initialParams={editingProfile?.parameters}
-				initialName={editingProfile?.name}
-				initialDescription={editingProfile?.description}
+				isEditing={dialog?.mode === "edit"}
+				showPresets={dialog?.mode === "create"}
+				isMultiTrack={dialog && dialog.mode !== "create" ? !!dialog.profile.parameters?.is_multi_track_enabled : false}
+				initialParams={dialog && dialog.mode !== "create" ? dialog.profile.parameters : undefined}
+				initialName={dialog?.mode === "edit" ? dialog.profile.name : dialog?.mode === "duplicate" ? `${dialog.profile.name} (copy)` : ""}
+				initialDescription={dialog && dialog.mode !== "create" ? dialog.profile.description : ""}
 			/>
 		</div>
 	);

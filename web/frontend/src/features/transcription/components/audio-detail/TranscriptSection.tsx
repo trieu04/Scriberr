@@ -1,7 +1,14 @@
-import { useRef, useEffect, useMemo } from "react";
+import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { TranscriptView } from "@/components/transcript/TranscriptView";
+import { ConversationView } from "@/components/transcript/ConversationView";
+import { TranscriptToolbar, type ExportFormat } from "./TranscriptToolbar";
+import { SummaryCard } from "./SummaryCard";
+import { useToast } from "@/components/ui/toast";
+import { useExistingSummary } from "@/features/transcription/hooks/useTranscriptionSummary";
+import { useTranscriptDownload } from "@/features/transcription/hooks/useTranscriptDownload";
+import { speakerColorClass, toConversationText, type TranscriptMode } from "@/lib/transcriptFormat";
 import { useNotes, useCreateNote, useUpdateNote, useDeleteNote } from "@/features/transcription/hooks/useTranscriptionNotes";
 import { useSelectionMenu } from "@/features/transcription/hooks/useSelectionMenu";
 import { DownloadDialog } from "./DownloadDialog";
@@ -25,15 +32,15 @@ interface TranscriptSectionProps {
     // Lifted State Props
     transcript: Transcript | undefined;
     speakerMappings: Record<string, string>;
-    transcriptMode: 'compact' | 'expanded';
+    transcriptMode: TranscriptMode;
+    onTranscriptModeChange: (mode: TranscriptMode) => void;
+    audioTitle: string;
+    onOpenSummary: () => void;
     autoScrollEnabled: boolean;
     notesOpen: boolean;
     setNotesOpen: (open: boolean) => void;
     speakerRenameOpen: boolean;
     setSpeakerRenameOpen: (open: boolean) => void;
-    downloadDialogOpen: boolean;
-    setDownloadDialogOpen: (open: boolean) => void;
-    downloadFormat: 'txt' | 'json';
 }
 
 export function TranscriptSection({
@@ -45,14 +52,14 @@ export function TranscriptSection({
     transcript,
     speakerMappings,
     transcriptMode,
+    onTranscriptModeChange,
+    audioTitle,
+    onOpenSummary,
     autoScrollEnabled,
     notesOpen,
     setNotesOpen,
     speakerRenameOpen,
     setSpeakerRenameOpen,
-    downloadDialogOpen,
-    setDownloadDialogOpen,
-    downloadFormat,
     className
 }: TranscriptSectionProps & { className?: string }) {
     const isMobile = useIsMobile();
@@ -65,13 +72,31 @@ export function TranscriptSection({
     const { mutateAsync: updateNote } = useUpdateNote(audioId);
     const { mutateAsync: deleteNote } = useDeleteNote(audioId);
 
+    const { toast } = useToast();
+    const { data: summary } = useExistingSummary(audioId);
+    const { downloadSRT, downloadVTT, downloadMarkdown } = useTranscriptDownload();
+    const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
+    const [downloadFormat, setDownloadFormat] = useState<'txt' | 'json'>('txt');
+
+    // Search
+    const [query, setQuery] = useState("");
+    const [activeMatch, setActiveMatch] = useState(0);
+    const [matchCount, setMatchCount] = useState(0);
+    const handleQueryChange = useCallback((q: string) => {
+        setQuery(q);
+        // Matches are highlighted in the conversation layout
+        if (q && transcriptMode !== 'conversation') onTranscriptModeChange('conversation');
+    }, [transcriptMode, onTranscriptModeChange]);
+
     // Refs
     const transcriptRef = useRef<HTMLDivElement>(null);
     const highlightedWordRef = useRef<HTMLSpanElement>(null);
 
     // Compute offsets for selection logic
     const words = useMemo(() => transcript?.word_segments || [], [transcript?.word_segments]);
-    const { offsets } = useMemo(() => computeWordOffsets(words), [words]);
+    const { offsets: wordOffsets } = useMemo(() => computeWordOffsets(words), [words]);
+    // The selection menu maps characters to words, which only lines up in the plain layout
+    const offsets = useMemo(() => (transcriptMode === 'conversation' ? [] : wordOffsets), [transcriptMode, wordOffsets]);
 
     // Unified Selection Hook for both desktop and mobile
     const {
@@ -158,13 +183,67 @@ export function TranscriptSection({
         }
     };
 
+    const filenameBase = audioTitle?.trim() || 'transcript';
+
+    const handleCopy = async () => {
+        if (!transcript) return;
+        try {
+            await navigator.clipboard.writeText(toConversationText(transcript, speakerMappings));
+            toast({ title: 'Transcript copied' });
+        } catch {
+            toast({ title: 'Could not copy. Try Export instead.' });
+        }
+    };
+
+    const handleExport = (format: ExportFormat) => {
+        if (!transcript) return;
+        if (format === 'md') downloadMarkdown(transcript, filenameBase, speakerMappings, summary?.content);
+        else if (format === 'srt') downloadSRT(transcript, filenameBase, speakerMappings);
+        else if (format === 'vtt') downloadVTT(transcript, filenameBase, speakerMappings);
+        else {
+            setDownloadFormat(format);
+            setDownloadDialogOpen(true);
+        }
+    };
+
     if (!transcript) return null;
+
+    const speakers = getDetectedSpeakers();
+    const hasWordTimestamps = words.length > 0;
 
     return (
         <div className="md:glass-card md:rounded-[var(--radius-card)] md:border-[var(--border-subtle)] md:shadow-[var(--shadow-card)] md:hover:shadow-[var(--shadow-float)] p-4 md:p-6 min-h-[500px] transition-shadow">
-            {/* 
-                  TOOLBAR REMOVED -> Moved to Context Menu 
-                */}
+            <TranscriptToolbar
+                mode={transcriptMode}
+                onModeChange={onTranscriptModeChange}
+                hasWordTimestamps={hasWordTimestamps}
+                query={query}
+                onQueryChange={handleQueryChange}
+                matchCount={matchCount}
+                activeMatch={activeMatch}
+                onActiveMatchChange={setActiveMatch}
+                onCopy={handleCopy}
+                onExport={handleExport}
+            />
+
+            <SummaryCard audioId={audioId} onOpenSummary={onOpenSummary} />
+
+            {speakers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 mb-4 text-xs">
+                    {speakers.map((sp) => (
+                        <span key={sp} className={cn("inline-flex items-center rounded-full px-2.5 py-1 font-medium", speakerColorClass(sp))}>
+                            {speakerMappings[sp] || sp}
+                        </span>
+                    ))}
+                    <button
+                        type="button"
+                        onClick={() => setSpeakerRenameOpen(true)}
+                        className="text-[var(--text-tertiary)] hover:text-[var(--brand-solid)] underline-offset-2 hover:underline"
+                    >
+                        Rename speakers
+                    </button>
+                </div>
+            )}
 
             {/* Transcript Content - Systematic Typography */}
             <div
@@ -184,6 +263,20 @@ export function TranscriptSection({
                             touchAction: 'pan-y pinch-zoom'
                         }}
                     >
+                        {transcriptMode === 'conversation' ? (
+                            <ConversationView
+                                segments={transcript.segments || []}
+                                fallbackText={transcript.text}
+                                speakerMappings={speakerMappings}
+                                currentTime={currentTime}
+                                isPlaying={isPlaying}
+                                autoScrollEnabled={autoScrollEnabled}
+                                onSeek={onSeek}
+                                query={query}
+                                activeMatch={activeMatch}
+                                onMatchCount={setMatchCount}
+                            />
+                        ) : (
                         <TranscriptView
                             transcript={transcript}
                             mode={transcriptMode}
@@ -196,6 +289,7 @@ export function TranscriptSection({
                             speakerMappings={speakerMappings}
                             autoScrollEnabled={autoScrollEnabled}
                         />
+                        )}
                     </div>
                 </div>
             </div>
