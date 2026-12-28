@@ -148,7 +148,7 @@ func (r *jobRepository) ListByUser(ctx context.Context, userID uint, offset, lim
 func (r *jobRepository) UpdateTranscript(ctx context.Context, jobID string, transcript string) error {
 	return r.db.WithContext(ctx).Model(&models.TranscriptionJob{}).
 		Where("id = ?", jobID).
-		Update("transcript", transcript).Error
+		Updates(map[string]interface{}{"transcript": transcript, "original_transcript": nil}).Error
 }
 
 func (r *jobRepository) CreateExecution(ctx context.Context, execution *models.TranscriptionJobExecution) error {

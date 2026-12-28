@@ -835,6 +835,7 @@ func (h *Handler) GetTranscript(c *gin.Context) {
 		"transcript": transcript,
 		"status":     job.Status,
 		"available":  true,
+		"edited":     job.OriginalTranscript != nil,
 		"created_at": job.CreatedAt,
 		"updated_at": job.UpdatedAt,
 	})

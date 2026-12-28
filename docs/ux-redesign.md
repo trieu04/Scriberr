@@ -96,12 +96,40 @@ Speakers: ● Anh Minh  ● Chị Lan  [Rename]
 - Export: TXT, SRT, VTT, JSON, Markdown (có người nói và mốc thời gian, hợp để dán vào Google Docs).
 - Khi file chưa xong, trang hiện trạng thái thay cho transcript trống: Ready (nút Transcribe), Queued, Transcribing, Failed (lỗi + Retry).
 
+### 3.5 Sửa transcript
+
+Nút **Edit** trên thanh công cụ mở chế độ sửa. Không có gì được lưu cho tới khi bấm **Save** (hoặc Ctrl+S).
+
+```
+Editing · 3 changed lines  [Undo] [Find & replace] [AI cleanup] [Restore original]   [Cancel] [Save]
+┃ 0:12  [Anh Minh ▾]  Bấm vào câu để sửa tại chỗ...
+┃       ┆ gợi ý AI: ~~chao~~ chào **Scriberr.**   [✓ Accept] [✕ Keep mine]
+  0:18  [Chị Lan ▾]   ...
+```
+
+- Bấm vào một câu để sửa tại chỗ. Enter lưu câu và sang câu tiếp, Esc bỏ thay đổi của câu đó. Câu đã sửa có vạch màu bên trái.
+- Đổi người nói từng câu bằng ô chọn, có "+ New speaker". Đổi tên người nói cho cả file vẫn dùng **Rename speakers** như cũ.
+- **Find & replace** cho cả transcript, có Whole word và Match case, hiện số chỗ khớp trước khi thay.
+- **Undo** (Ctrl+Z) lùi từng bước, tối đa 50 bước, kể cả một lần Replace all hay Accept all.
+- Lần sửa đầu tiên giữ lại bản máy chép. **Restore original** đưa transcript về bản đó. File đã sửa có nhãn "Edited".
+- Khi sửa chữ của một câu, thời gian từng từ trong câu được chia đều lại, để Timeline và Plain vẫn chạy và tô theo audio.
+
+### 3.6 Cải thiện tự động
+
+- **Vocabulary** (trong profile, phần "Names and corrections"): danh sách tên riêng, thuật ngữ. Với Whisper và OpenAI, danh sách được gửi làm initial prompt để mô hình viết đúng ngay từ đầu. AI cleanup cũng dùng danh sách này.
+- **Fix words automatically**: bảng "nghe thành → viết thành" theo từng profile, ví dụ `scriber → Scriberr`. Áp vào mọi transcript làm bằng profile đó ngay khi chép xong. Chỉ khớp nguyên từ, không phân biệt hoa thường, nhận đúng chữ có dấu.
+- **AI cleanup**: dùng mô hình LLM đã cấu hình (mô hình mặc định của Summary). Gửi transcript theo từng lô 40 câu có đánh số, yêu cầu sửa dấu câu, chính tả, bỏ từ đệm, giữ nguyên ngôn ngữ, không gộp hay tách câu. Kết quả chỉ là gợi ý: mỗi câu hiện phần khác nhau để Accept hoặc Keep mine, có Accept all. Mốc thời gian không đổi.
+
 ## 4. Thay đổi backend
 
 | Thay đổi | Chi tiết |
 | --- | --- |
 | `profile_id` khi upload | `POST /transcription/upload`, `/upload-video`, `/youtube` nhận thêm `profile_id` (tuỳ chọn). Có thì xếp hàng chép lời ngay bằng profile đó. |
 | `POST /transcription/import-url` | Body `{url, title?, profile_id?}`. Nhận diện YouTube (yt-dlp), Google Drive (tải trực tiếp), link http(s) khác (tải trực tiếp). Video được tách audio bằng ffmpeg. Chặn địa chỉ nội bộ, giới hạn dung lượng. |
+| `PUT /transcription/:id/transcript` | Body `{segments:[{text, speaker}]}` theo đúng thứ tự segment đã lưu. Giữ các trường khác của JSON. Lần sửa đầu lưu bản gốc vào cột mới `original_transcript`. |
+| `POST /transcription/:id/transcript/revert` | Trả transcript về bản gốc. |
+| `POST /transcription/:id/transcript/cleanup` | Gọi LLM đã cấu hình, trả `{model, changes:[{index, before, after}], failed_batches}`, không lưu gì. |
+| `text_replacements` trong tham số | Mảng JSON `{from, to}`, áp khi lưu kết quả chép lời. Chép lại một file sẽ xoá bản gốc cũ vì đã có bản máy chép mới. |
 | Gom logic xếp hàng | Một hàm dùng chung cho upload, video, YouTube, import-url và auto-transcription. |
 
 ## 5. Ngoài phạm vi lần này

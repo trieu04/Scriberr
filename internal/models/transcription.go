@@ -9,11 +9,14 @@ import (
 
 // TranscriptionJob represents a transcription job record
 type TranscriptionJob struct {
-	ID                    string         `json:"id" gorm:"primaryKey;type:varchar(36)"`
-	Title                 *string        `json:"title,omitempty" gorm:"type:text"`
-	Status                JobStatus      `json:"status" gorm:"type:varchar(20);not null;default:'pending'"`
-	AudioPath             string         `json:"audio_path" gorm:"type:text;not null"`
-	Transcript            *string        `json:"transcript,omitempty" gorm:"type:text"`
+	ID         string    `json:"id" gorm:"primaryKey;type:varchar(36)"`
+	Title      *string   `json:"title,omitempty" gorm:"type:text"`
+	Status     JobStatus `json:"status" gorm:"type:varchar(20);not null;default:'pending'"`
+	AudioPath  string    `json:"audio_path" gorm:"type:text;not null"`
+	Transcript *string   `json:"transcript,omitempty" gorm:"type:text"`
+	// OriginalTranscript keeps the machine transcript from before the first
+	// manual edit so the user can always go back to it.
+	OriginalTranscript    *string        `json:"-" gorm:"type:text"`
 	Diarization           bool           `json:"diarization" gorm:"type:boolean;default:false"`
 	Summary               *string        `json:"summary,omitempty" gorm:"type:text"`
 	ErrorMessage          *string        `json:"error_message,omitempty" gorm:"type:text"`
@@ -91,14 +94,17 @@ type WhisperXParams struct {
 	SpeakerEmbeddings bool   `json:"speaker_embeddings" gorm:"type:boolean;default:false"`
 
 	// Transcription quality settings
-	Temperature                    float64 `json:"temperature" gorm:"type:real;default:0"`
-	BestOf                         int     `json:"best_of" gorm:"type:int;default:5"`
-	BeamSize                       int     `json:"beam_size" gorm:"type:int;default:5"`
-	Patience                       float64 `json:"patience" gorm:"type:real;default:1.0"`
-	LengthPenalty                  float64 `json:"length_penalty" gorm:"type:real;default:1.0"`
-	SuppressTokens                 *string `json:"suppress_tokens,omitempty" gorm:"type:text"`
-	SuppressNumerals               bool    `json:"suppress_numerals" gorm:"type:boolean;default:false"`
-	InitialPrompt                  *string `json:"initial_prompt,omitempty" gorm:"type:text"`
+	Temperature      float64 `json:"temperature" gorm:"type:real;default:0"`
+	BestOf           int     `json:"best_of" gorm:"type:int;default:5"`
+	BeamSize         int     `json:"beam_size" gorm:"type:int;default:5"`
+	Patience         float64 `json:"patience" gorm:"type:real;default:1.0"`
+	LengthPenalty    float64 `json:"length_penalty" gorm:"type:real;default:1.0"`
+	SuppressTokens   *string `json:"suppress_tokens,omitempty" gorm:"type:text"`
+	SuppressNumerals bool    `json:"suppress_numerals" gorm:"type:boolean;default:false"`
+	InitialPrompt    *string `json:"initial_prompt,omitempty" gorm:"type:text"`
+	// TextReplacements is a JSON array of {"from","to"} rules applied to the
+	// finished transcript, e.g. to fix a name the model keeps mishearing.
+	TextReplacements               *string `json:"text_replacements,omitempty" gorm:"type:text"`
 	ConditionOnPreviousText        bool    `json:"condition_on_previous_text" gorm:"type:boolean;default:false"`
 	Fp16                           bool    `json:"fp16" gorm:"type:boolean;default:true"`
 	TemperatureIncrementOnFallback float64 `json:"temperature_increment_on_fallback" gorm:"type:real;default:0.2"`
@@ -207,10 +213,10 @@ func (tp *TranscriptionProfile) BeforeSave(tx *gorm.DB) error {
 // LLMConfig represents LLM configuration settings
 type LLMConfig struct {
 	ID            uint      `json:"id" gorm:"primaryKey"`
-	Provider      string    `json:"provider" gorm:"not null;type:varchar(50)"` // "ollama" or "openai"
-	BaseURL       *string   `json:"base_url,omitempty" gorm:"type:text"`       // For Ollama
+	Provider      string    `json:"provider" gorm:"not null;type:varchar(50)"`  // "ollama" or "openai"
+	BaseURL       *string   `json:"base_url,omitempty" gorm:"type:text"`        // For Ollama
 	OpenAIBaseURL *string   `json:"openai_base_url,omitempty" gorm:"type:text"` // For OpenAI custom endpoint
-	APIKey        *string   `json:"api_key,omitempty" gorm:"type:text"`        // For OpenAI (encrypted)
+	APIKey        *string   `json:"api_key,omitempty" gorm:"type:text"`         // For OpenAI (encrypted)
 	IsActive      bool      `json:"is_active" gorm:"type:boolean;default:false"`
 	CreatedAt     time.Time `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt     time.Time `json:"updated_at" gorm:"autoUpdateTime"`

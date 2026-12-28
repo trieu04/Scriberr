@@ -35,7 +35,10 @@ export interface WhisperXParams {
     length_penalty: number;
     suppress_tokens?: string;
     suppress_numerals: boolean;
+    /** Names and terms; sent to the model as its initial prompt and used by AI cleanup */
     initial_prompt?: string;
+    /** JSON array of {from, to} rules applied to every finished transcript */
+    text_replacements?: string;
     condition_on_previous_text: boolean;
     fp16: boolean;
     temperature_increment_on_fallback: number;
@@ -234,6 +237,16 @@ export function languageLabel(code?: string): string {
 }
 
 /** Short chips that describe a profile, e.g. ["Whisper large-v3", "Vietnamese", "Speakers"]. */
+function countRules(raw?: string): number {
+    if (!raw) return 0;
+    try {
+        const v = JSON.parse(raw);
+        return Array.isArray(v) ? v.length : 0;
+    } catch {
+        return 0;
+    }
+}
+
 export function summarizeParams(params?: Partial<WhisperXParams>): string[] {
     if (!params) return [];
     const chips: string[] = [];
@@ -245,6 +258,9 @@ export function summarizeParams(params?: Partial<WhisperXParams>): string[] {
     if (params.is_multi_track_enabled) chips.push("Multi-track");
     else if (params.diarize) chips.push("Speakers");
     if (params.device === "cuda") chips.push("GPU");
+    if (params.initial_prompt?.trim()) chips.push("Vocabulary");
+    const fixes = countRules(params.text_replacements);
+    if (fixes) chips.push(`${fixes} word ${fixes === 1 ? "fix" : "fixes"}`);
     return chips.filter(Boolean);
 }
 

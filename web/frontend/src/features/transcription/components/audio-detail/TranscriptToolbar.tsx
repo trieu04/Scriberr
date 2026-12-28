@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { AlignLeft, ChevronDown, ChevronUp, Copy, Download, FileImage, FileJson, FileText, List, MessagesSquare, Search, Subtitles, X } from "lucide-react";
+import { AlignLeft, ChevronDown, ChevronUp, Copy, Download, FileImage, FileJson, FileText, List, MessagesSquare, Pencil, Search, Subtitles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,8 @@ interface TranscriptToolbarProps {
     onActiveMatchChange: (i: number) => void;
     onCopy: () => void;
     onExport: (format: ExportFormat) => void;
+    /** Opens edit mode; hidden when the transcript has no timed lines */
+    onEdit?: () => void;
 }
 
 const MODES: { id: TranscriptMode; label: string; icon: typeof List; needsWords?: boolean }[] = [
@@ -42,6 +44,7 @@ export function TranscriptToolbar({
     onActiveMatchChange,
     onCopy,
     onExport,
+    onEdit,
 }: TranscriptToolbarProps) {
     const inputRef = useRef<HTMLInputElement>(null);
 
@@ -132,6 +135,13 @@ export function TranscriptToolbar({
                     </>
                 )}
             </div>
+
+            {onEdit && (
+                <Button variant="outline" size="sm" onClick={onEdit} className="rounded-full gap-1.5 h-9" title="Fix words, speakers and punctuation">
+                    <Pencil className="h-4 w-4" />
+                    <span className="hidden sm:inline">Edit</span>
+                </Button>
+            )}
 
             <Button variant="outline" size="sm" onClick={onCopy} className="rounded-full gap-1.5 h-9">
                 <Copy className="h-4 w-4" />

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { TranscriptView } from "@/components/transcript/TranscriptView";
 import { ConversationView } from "@/components/transcript/ConversationView";
 import { TranscriptToolbar, type ExportFormat } from "./TranscriptToolbar";
+import { TranscriptEditor } from "./TranscriptEditor";
 import { SummaryCard } from "./SummaryCard";
 import { useToast } from "@/components/ui/toast";
 import { useExistingSummary } from "@/features/transcription/hooks/useTranscriptionSummary";
@@ -77,6 +78,7 @@ export function TranscriptSection({
     const { downloadSRT, downloadVTT, downloadMarkdown } = useTranscriptDownload();
     const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
     const [downloadFormat, setDownloadFormat] = useState<'txt' | 'json'>('txt');
+    const [editing, setEditing] = useState(false);
 
     // Search
     const [query, setQuery] = useState("");
@@ -211,8 +213,26 @@ export function TranscriptSection({
     const speakers = getDetectedSpeakers();
     const hasWordTimestamps = words.length > 0;
 
+    const canEdit = (transcript.segments?.length ?? 0) > 0;
+    const cardClass = "md:glass-card md:rounded-[var(--radius-card)] md:border-[var(--border-subtle)] md:shadow-[var(--shadow-card)] md:hover:shadow-[var(--shadow-float)] p-4 md:p-6 min-h-[500px] transition-shadow";
+
+    if (editing) {
+        return (
+            <div className={cardClass}>
+                <TranscriptEditor
+                    audioId={audioId}
+                    transcript={transcript}
+                    speakerMappings={speakerMappings}
+                    currentTime={currentTime}
+                    onSeek={onSeek}
+                    onClose={() => setEditing(false)}
+                />
+            </div>
+        );
+    }
+
     return (
-        <div className="md:glass-card md:rounded-[var(--radius-card)] md:border-[var(--border-subtle)] md:shadow-[var(--shadow-card)] md:hover:shadow-[var(--shadow-float)] p-4 md:p-6 min-h-[500px] transition-shadow">
+        <div className={cardClass}>
             <TranscriptToolbar
                 mode={transcriptMode}
                 onModeChange={onTranscriptModeChange}
@@ -224,24 +244,30 @@ export function TranscriptSection({
                 onActiveMatchChange={setActiveMatch}
                 onCopy={handleCopy}
                 onExport={handleExport}
+                onEdit={canEdit ? () => { setQuery(""); setEditing(true); } : undefined}
             />
 
             <SummaryCard audioId={audioId} onOpenSummary={onOpenSummary} />
 
-            {speakers.length > 0 && (
+            {(speakers.length > 0 || transcript.edited) && (
                 <div className="flex flex-wrap items-center gap-2 mb-4 text-xs">
+                    {transcript.edited && (
+                        <span className="inline-flex items-center rounded-full px-2.5 py-1 border border-[var(--border-subtle)] text-[var(--text-secondary)]" title="This transcript was changed after it was made. The original can be restored from Edit.">
+                            Edited
+                        </span>
+                    )}
                     {speakers.map((sp) => (
                         <span key={sp} className={cn("inline-flex items-center rounded-full px-2.5 py-1 font-medium", speakerColorClass(sp))}>
                             {speakerMappings[sp] || sp}
                         </span>
                     ))}
-                    <button
+                    {speakers.length > 0 && <button
                         type="button"
                         onClick={() => setSpeakerRenameOpen(true)}
                         className="text-[var(--text-tertiary)] hover:text-[var(--brand-solid)] underline-offset-2 hover:underline"
                     >
                         Rename speakers
-                    </button>
+                    </button>}
                 </div>
             )}
 

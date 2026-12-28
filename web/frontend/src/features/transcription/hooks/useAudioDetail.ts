@@ -84,6 +84,8 @@ export interface TranscriptSegment {
 
 export interface Transcript {
     text: string;
+    /** True once the transcript has been edited by hand or by AI cleanup */
+    edited?: boolean;
     segments?: TranscriptSegment[];
     word_segments?: WordSegment[];
 }
@@ -136,6 +138,7 @@ export function useTranscript(audioId: string, enabled: boolean) {
                     text: data.transcript.text,
                     segments: data.transcript.segments,
                     word_segments: data.transcript.word_segments,
+                    edited: data.edited === true,
                 } as Transcript;
             } else if (data.transcript.segments) {
                 const fullText = data.transcript.segments
@@ -146,6 +149,7 @@ export function useTranscript(audioId: string, enabled: boolean) {
                     text: fullText,
                     segments: data.transcript.segments,
                     word_segments: data.transcript.word_segments,
+                    edited: data.edited === true,
                 } as Transcript;
             }
 

@@ -10,13 +10,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Loader2, Check, XCircle, ArrowLeft, AlertTriangle } from "lucide-react";
+import { Loader2, Check, XCircle, ArrowLeft, AlertTriangle, Plus, Trash2, ArrowRight } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import {
     FormField, Section, InfoBanner, SelectField, SwitchField, SliderField, AdvancedAccordion,
     inputClassName,
 } from "@/components/transcription/FormHelpers";
+import { parseRules, serializeRules, type ReplaceRule } from "@/lib/textEdit";
 import {
     DEFAULT_PARAMS, LANGUAGES, PROFILE_PRESETS, paramsFromPreset, summarizeParams, checkParams,
     type WhisperXParams,
@@ -320,6 +321,8 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
                     {params.model_family === "mistral_voxtral" && (
                         <VoxtralConfig params={params} updateParam={updateParam} />
                     )}
+
+                    <TranscriptFixesSection params={params} updateParam={updateParam} />
                 </div>
 
                 {/* Checks and "save as profile" */}
@@ -487,6 +490,87 @@ interface ConfigProps {
     isMultiTrack?: boolean;
 }
 
+/**
+ * Shared by every model: names the model should spell right, and words to fix
+ * automatically in every transcript made with this configuration.
+ */
+function TranscriptFixesSection({ params, updateParam }: ConfigProps) {
+    const [rules, setRules] = useState<ReplaceRule[]>(() => parseRules(params.text_replacements));
+    // Pick up rules loaded after this section first rendered (e.g. editing a saved profile)
+    const [seen, setSeen] = useState(params.text_replacements);
+    if (params.text_replacements !== seen) {
+        setSeen(params.text_replacements);
+        if (serializeRules(rules) !== params.text_replacements) setRules(parseRules(params.text_replacements));
+    }
+    const usesPrompt = params.model_family === "whisper" || params.model_family === "openai";
+
+    const update = (next: ReplaceRule[]) => {
+        setRules(next);
+        updateParam('text_replacements', serializeRules(next));
+    };
+
+    return (
+        <Section
+            title="Names and corrections"
+            description="Help the transcript get names, products and jargon right."
+        >
+            <FormField
+                label="Vocabulary"
+                optional
+                description={usesPrompt
+                    ? "Names and terms, separated by commas. The model is nudged to spell them this way, and AI cleanup uses them too."
+                    : "Names and terms, separated by commas. This model can't take a word list, but AI cleanup uses it."}
+            >
+                <Textarea
+                    placeholder="e.g. Scriberr, Đà Nẵng, OKR, Kubernetes"
+                    value={params.initial_prompt || ""}
+                    onChange={(e) => updateParam('initial_prompt', e.target.value || undefined)}
+                    className={`${inputClassName} resize-none min-h-[64px]`}
+                    rows={2}
+                />
+            </FormField>
+
+            <FormField
+                label="Fix words automatically"
+                optional
+                description="Every transcript made with this configuration gets these replacements as soon as it finishes. Whole words only, any capitalization."
+            >
+                <div className="space-y-2">
+                    {rules.map((r, i) => (
+                        <div key={i} className="flex items-center gap-2">
+                            <Input
+                                value={r.from} placeholder="Heard as" aria-label={`Rule ${i + 1}: heard as`}
+                                onChange={(e) => update(rules.map((x, k) => (k === i ? { ...x, from: e.target.value } : x)))}
+                                className={`${inputClassName} flex-1`}
+                            />
+                            <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+                            <Input
+                                value={r.to} placeholder="Write as" aria-label={`Rule ${i + 1}: write as`}
+                                onChange={(e) => update(rules.map((x, k) => (k === i ? { ...x, to: e.target.value } : x)))}
+                                className={`${inputClassName} flex-1`}
+                            />
+                            <Button
+                                type="button" variant="ghost" size="icon" aria-label={`Remove rule ${i + 1}`}
+                                onClick={() => update(rules.filter((_, k) => k !== i))}
+                                className="shrink-0 h-9 w-9 text-[var(--text-tertiary)] hover:text-[var(--error)]"
+                            >
+                                <Trash2 className="h-4 w-4" />
+                            </Button>
+                        </div>
+                    ))}
+                    <Button
+                        type="button" variant="outline" size="sm"
+                        onClick={() => setRules([...rules, { from: "", to: "" }])}
+                        className="rounded-full gap-1.5 border-[var(--border-subtle)]"
+                    >
+                        <Plus className="h-4 w-4" /> Add a word
+                    </Button>
+                </div>
+            </FormField>
+        </Section>
+    );
+}
+
 function WhisperConfig({ params, updateParam, isMultiTrack }: ConfigProps) {
     return (
         <div className="space-y-6">
@@ -516,16 +600,6 @@ function WhisperConfig({ params, updateParam, isMultiTrack }: ConfigProps) {
                         <Input type="number" min={0} max={1} step={0.1} value={params.temperature} onChange={(e) => updateParam('temperature', parseFloat(e.target.value) || 0)} className={inputClassName} />
                     </FormField>
                 </div>
-
-                <FormField label="Initial Prompt" description={PARAM_DESCRIPTIONS.initial_prompt} optional>
-                    <Textarea
-                        placeholder="Optional context to guide transcription..."
-                        value={params.initial_prompt || ""}
-                        onChange={(e) => updateParam('initial_prompt', e.target.value || undefined)}
-                        className={`${inputClassName} resize-none min-h-[80px]`}
-                        rows={2}
-                    />
-                </FormField>
 
                 <SwitchField id="suppress_numerals" label="Suppress numerals (write numbers as words)" checked={params.suppress_numerals} onCheckedChange={(v) => updateParam('suppress_numerals', v)} />
 

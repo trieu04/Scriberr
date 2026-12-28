@@ -667,3 +667,86 @@ func (suite *APIHandlerTestSuite) TestLogout() {
 func TestAPIHandlerTestSuite(t *testing.T) {
 	suite.Run(t, new(APIHandlerTestSuite))
 }
+
+// Test editing a transcript and restoring the original
+func (suite *APIHandlerTestSuite) TestEditAndRevertTranscript() {
+	testJob := suite.helper.CreateTestTranscriptionJob(suite.T(), "Editable")
+	original := `{"text":"helo world","segments":[{"start":0,"end":1,"text":"helo world","speaker":"SPEAKER_00"}],"word_segments":[{"start":0,"end":0.5,"word":"helo"},{"start":0.5,"end":1,"word":"world"}]}`
+	suite.helper.DB.Model(testJob).Updates(map[string]interface{}{"status": models.StatusCompleted, "transcript": original})
+
+	edit := map[string]interface{}{"segments": []map[string]interface{}{{"text": "Hello world.", "speaker": "SPEAKER_01"}}}
+	w := suite.makeAuthenticatedRequest("PUT", fmt.Sprintf("/api/v1/transcription/%s/transcript", testJob.ID), edit, false)
+	assert.Equal(suite.T(), 200, w.Code, w.Body.String())
+
+	w = suite.makeAuthenticatedRequest("GET", fmt.Sprintf("/api/v1/transcription/%s/transcript", testJob.ID), nil, false)
+	assert.Equal(suite.T(), 200, w.Code)
+	var got struct {
+		Edited     bool `json:"edited"`
+		Transcript struct {
+			Text     string `json:"text"`
+			Segments []struct {
+				Text    string `json:"text"`
+				Speaker string `json:"speaker"`
+			} `json:"segments"`
+		} `json:"transcript"`
+	}
+	assert.NoError(suite.T(), json.Unmarshal(w.Body.Bytes(), &got))
+	assert.True(suite.T(), got.Edited)
+	assert.Equal(suite.T(), "Hello world.", got.Transcript.Text)
+	assert.Equal(suite.T(), "SPEAKER_01", got.Transcript.Segments[0].Speaker)
+
+	// A wrong segment count is refused
+	bad := map[string]interface{}{"segments": []map[string]interface{}{}}
+	w = suite.makeAuthenticatedRequest("PUT", fmt.Sprintf("/api/v1/transcription/%s/transcript", testJob.ID), bad, false)
+	assert.Equal(suite.T(), 400, w.Code)
+
+	w = suite.makeAuthenticatedRequest("POST", fmt.Sprintf("/api/v1/transcription/%s/transcript/revert", testJob.ID), nil, false)
+	assert.Equal(suite.T(), 200, w.Code)
+	w = suite.makeAuthenticatedRequest("GET", fmt.Sprintf("/api/v1/transcription/%s/transcript", testJob.ID), nil, false)
+	assert.NoError(suite.T(), json.Unmarshal(w.Body.Bytes(), &got))
+	assert.False(suite.T(), got.Edited)
+	assert.Equal(suite.T(), "helo world", got.Transcript.Text)
+
+	// Cleanup needs a model when none is configured
+	w = suite.makeAuthenticatedRequest("POST", fmt.Sprintf("/api/v1/transcription/%s/transcript/cleanup", testJob.ID), nil, false)
+	assert.Equal(suite.T(), 400, w.Code)
+}
+
+// Test AI cleanup suggestions against a fake OpenAI-compatible endpoint
+func (suite *APIHandlerTestSuite) TestTranscriptCleanupSuggestions() {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		// Capitalize the first line, keep the second
+		answer := "[0] Hello world.\n[1] ok"
+		resp := map[string]interface{}{"choices": []map[string]interface{}{{"message": map[string]string{"role": "assistant", "content": answer}}}}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer fake.Close()
+
+	key, base := "test-key", fake.URL
+	suite.helper.DB.Create(&models.LLMConfig{Provider: "openai", APIKey: &key, OpenAIBaseURL: &base, IsActive: true})
+	suite.helper.DB.Where("1 = 1").Delete(&models.SummarySetting{})
+	suite.helper.DB.Create(&models.SummarySetting{DefaultModel: "fake-model"})
+	defer suite.helper.DB.Where("1 = 1").Delete(&models.SummarySetting{})
+
+	testJob := suite.helper.CreateTestTranscriptionJob(suite.T(), "Cleanup")
+	transcript := `{"text":"hello world ok","segments":[{"start":0,"end":1,"text":"hello world"},{"start":1,"end":2,"text":"ok"}]}`
+	suite.helper.DB.Model(testJob).Updates(map[string]interface{}{"status": models.StatusCompleted, "transcript": transcript})
+
+	w := suite.makeAuthenticatedRequest("POST", fmt.Sprintf("/api/v1/transcription/%s/transcript/cleanup", testJob.ID), map[string]string{}, false)
+	assert.Equal(suite.T(), 200, w.Code, w.Body.String())
+	var got api.TranscriptCleanupResponse
+	assert.NoError(suite.T(), json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(suite.T(), "fake-model", got.Model)
+	if assert.Len(suite.T(), got.Changes, 1) {
+		assert.Equal(suite.T(), 0, got.Changes[0].Index)
+		assert.Equal(suite.T(), "Hello world.", got.Changes[0].After)
+	}
+}
