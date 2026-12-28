@@ -1,5 +1,7 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { useAuth } from '@/features/auth/hooks/useAuth';
+import { postFormWithProgress } from '@/lib/upload';
+import type { TranscriptionProfile } from '@/lib/profiles';
 
 export interface AudioFile {
     id: string;
@@ -32,6 +34,8 @@ interface AudioListParams {
     search?: string;
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
+    /** Comma-separated statuses, e.g. "pending,processing" */
+    status?: string;
 }
 
 export function useAudioList(params: AudioListParams) {
@@ -46,6 +50,7 @@ export function useAudioList(params: AudioListParams) {
             });
 
             if (params.search) searchParams.set('q', params.search);
+            if (params.status) searchParams.set('status', params.status);
             if (params.sortBy) {
                 searchParams.set('sort_by', params.sortBy);
                 searchParams.set('sort_order', params.sortOrder || 'desc');
@@ -78,6 +83,7 @@ export function useAudioListInfinite(params: Omit<AudioListParams, 'page'>) {
             });
 
             if (params.search) searchParams.set('q', params.search);
+            if (params.status) searchParams.set('status', params.status);
             if (params.sortBy) {
                 searchParams.set('sort_by', params.sortBy);
                 searchParams.set('sort_order', params.sortOrder || 'desc');
@@ -104,29 +110,69 @@ export function useAudioListInfinite(params: Omit<AudioListParams, 'page'>) {
     });
 }
 
+export interface UploadFileInput {
+    file: File;
+    isVideo: boolean;
+    /** Defaults to the file name without its extension */
+    title?: string;
+    /** When set, the server queues the file right away with this profile */
+    profileId?: string;
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+}
+
 export function useAudioUpload() {
-    const { getAuthHeaders } = useAuth();
     const queryClient = useQueryClient();
 
     return useMutation({
-        mutationFn: async ({ file, isVideo }: { file: File, isVideo: boolean }) => {
+        mutationFn: async ({ file, isVideo, title, profileId, onProgress, signal }: UploadFileInput) => {
             const formData = new FormData();
             const fieldName = isVideo ? 'video' : 'audio';
             const endpoint = isVideo ? '/api/v1/transcription/upload-video' : '/api/v1/transcription/upload';
 
             formData.append(fieldName, file);
-            formData.append('title', file.name.replace(/\.[^/.]+$/, ''));
+            formData.append('title', title?.trim() || file.name.replace(/\.[^/.]+$/, ''));
+            // The app always says what it wants, so the server's
+            // auto-transcription setting only applies to API and CLI uploads.
+            if (profileId) formData.append('profile_id', profileId);
+            formData.append('transcribe', profileId ? 'true' : 'false');
 
-            const response = await fetch(endpoint, {
-                method: 'POST',
-                headers: getAuthHeaders(),
-                body: formData,
+            return postFormWithProgress(endpoint, formData, onProgress, signal);
+        },
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['audioFiles'] });
+        },
+    });
+}
+
+export interface ImportUrlInput {
+    url: string;
+    title?: string;
+    profileId?: string;
+}
+
+/** Import from a YouTube, Google Drive or direct media link. */
+export function useImportFromUrl() {
+    const { getAuthHeaders } = useAuth();
+    const queryClient = useQueryClient();
+
+    return useMutation({
+        mutationFn: async ({ url, title, profileId }: ImportUrlInput) => {
+            const response = await fetch("/api/v1/transcription/import-url", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+                body: JSON.stringify({
+                    url: url.trim(),
+                    title: title?.trim() || undefined,
+                    profile_id: profileId || undefined,
+                    transcribe: !!profileId,
+                }),
             });
-
+            const data = await response.json().catch(() => ({}));
             if (!response.ok) {
-                throw new Error('Upload failed');
+                throw new Error(data.error || "Import failed");
             }
-            return response.json();
+            return data as AudioFile & { source: string };
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['audioFiles'] });
@@ -196,12 +242,7 @@ export function useYouTubeDownload() {
     });
 }
 
-export interface Profile {
-    id: string;
-    name: string;
-    description?: string;
-    is_default: boolean;
-}
+export type Profile = TranscriptionProfile;
 
 export function useTranscriptionProfiles() {
     const { getAuthHeaders } = useAuth();
@@ -212,7 +253,23 @@ export function useTranscriptionProfiles() {
                 headers: getAuthHeaders(),
             });
             if (!response.ok) throw new Error('Failed to load profiles');
-            return response.json() as Promise<Profile[]>;
+            return response.json() as Promise<TranscriptionProfile[]>;
+        }
+    });
+}
+
+/** The user's default profile, or null when none is set. */
+export function useDefaultProfile() {
+    const { getAuthHeaders } = useAuth();
+    return useQuery({
+        queryKey: ['transcriptionProfiles', 'default'],
+        queryFn: async () => {
+            const response = await fetch("/api/v1/user/default-profile", {
+                headers: getAuthHeaders(),
+            });
+            if (response.status === 404) return null;
+            if (!response.ok) throw new Error('Failed to load default profile');
+            return response.json() as Promise<TranscriptionProfile>;
         }
     });
 }

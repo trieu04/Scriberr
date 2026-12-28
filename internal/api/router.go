@@ -130,12 +130,16 @@ func SetupRoutes(handler *Handler, authService *auth.AuthService) *gin.Engine {
 
 			// Regular API routes with compression
 			transcription.POST("/youtube", handler.DownloadFromYouTube)
+			transcription.POST("/import-url", handler.ImportFromURL)
 			transcription.POST("/submit", handler.SubmitJob)
 			transcription.POST("/:id/start", handler.StartTranscription)
 			transcription.POST("/:id/kill", handler.KillJob)
 			transcription.GET("/:id/logs", handler.GetJobLogs)
 			transcription.GET("/:id/status", handler.GetJobStatus)
 			transcription.GET("/:id/transcript", handler.GetTranscript)
+			transcription.PUT("/:id/transcript", handler.UpdateTranscript)
+			transcription.POST("/:id/transcript/revert", handler.RevertTranscript)
+			transcription.POST("/:id/transcript/cleanup", handler.SuggestTranscriptCleanup)
 			transcription.GET("/:id/execution", handler.GetJobExecutionData)
 			transcription.GET("/:id/merge-status", handler.GetMergeStatus)
 			transcription.GET("/:id/track-progress", handler.GetTrackProgress)

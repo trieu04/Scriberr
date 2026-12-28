@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -163,8 +162,10 @@ type CreateAPIKeyResponse struct {
 
 // YouTubeDownloadRequest represents the YouTube download request
 type YouTubeDownloadRequest struct {
-	URL   string  `json:"url" binding:"required"`
-	Title *string `json:"title,omitempty"`
+	URL        string  `json:"url" binding:"required"`
+	Title      *string `json:"title,omitempty"`
+	ProfileID  *string `json:"profile_id,omitempty"`
+	Transcribe *bool   `json:"transcribe,omitempty"`
 }
 
 // YouTubeDownloadResponse represents the YouTube download response
@@ -252,6 +253,8 @@ func transformAPIKeyForList(apiKey models.APIKey) APIKeyListResponse {
 // @Produce json
 // @Param audio formData file true "Audio file"
 // @Param title formData string false "Job title"
+// @Param profile_id formData string false "Transcribe right away with this profile"
+// @Param transcribe formData boolean false "false keeps the file without transcribing, even with auto-transcription on"
 // @Success 200 {object} models.TranscriptionJob
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
@@ -266,6 +269,12 @@ func (h *Handler) UploadAudio(c *gin.Context) {
 	header, err := c.FormFile(paramAudio)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Audio file is required"})
+		return
+	}
+
+	// Optional: transcribe right away with this profile
+	requested, ok := h.requestedProfile(c, c.PostForm(paramProfileID))
+	if !ok {
 		return
 	}
 
@@ -325,49 +334,9 @@ func (h *Handler) UploadAudio(c *gin.Context) {
 		return
 	}
 
-	// Check for auto-transcription if user is authenticated via JWT
-	if userID, exists := c.Get("user_id"); exists {
-		// Use UserService to get user
-		user, err := h.userService.GetUser(c.Request.Context(), userID.(uint))
-		if err == nil && user.AutoTranscriptionEnabled {
-			// Get user's default profile or use system default
-			var profile *models.TranscriptionProfile
-
-			if user.DefaultProfileID != nil {
-				profile, _ = h.profileRepo.FindByID(c.Request.Context(), *user.DefaultProfileID)
-			}
-
-			// If no user default or user default not found, try to find a system default
-			if profile == nil {
-				profile, _ = h.profileRepo.FindDefault(c.Request.Context())
-			}
-
-			// If still no profile found, use the first available profile
-			if profile == nil {
-				profiles, _, _ := h.profileRepo.List(c.Request.Context(), 0, 1)
-				if len(profiles) > 0 {
-					profile = &profiles[0]
-				}
-			}
-
-			// If we found a profile, update the job and queue it
-			if profile != nil {
-				job.Parameters = profile.Parameters
-				job.Diarization = profile.Parameters.Diarize
-				job.Status = models.StatusPending
-
-				// Update the job in database
-				if err := h.jobRepo.Update(c.Request.Context(), &job); err == nil {
-					// Enqueue the job for transcription
-					if err := h.taskQueue.EnqueueJob(jobID); err != nil {
-						// If enqueueing fails, revert status but don't fail the upload
-						job.Status = models.StatusUploaded
-						_ = h.jobRepo.Update(c.Request.Context(), &job)
-					}
-				}
-			}
-		}
-	}
+	// Queue right away with the requested profile, or with the user's
+	// auto-transcription profile when that setting is on.
+	h.queueAfterImport(c, &job, requested, transcribeChoice(c))
 
 	c.JSON(http.StatusOK, job)
 }
@@ -379,6 +348,8 @@ func (h *Handler) UploadAudio(c *gin.Context) {
 // @Produce json
 // @Param video formData file true "Video file"
 // @Param title formData string false "Job title"
+// @Param profile_id formData string false "Transcribe right away with this profile"
+// @Param transcribe formData boolean false "false keeps the file without transcribing, even with auto-transcription on"
 // @Success 200 {object} models.TranscriptionJob
 // @Failure 400 {object} map[string]string
 // @Failure 500 {object} map[string]string
@@ -390,6 +361,11 @@ func (h *Handler) UploadVideo(c *gin.Context) {
 	header, err := c.FormFile("video")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Video file is required"})
+		return
+	}
+
+	requested, ok := h.requestedProfile(c, c.PostForm(paramProfileID))
+	if !ok {
 		return
 	}
 
@@ -407,8 +383,7 @@ func (h *Handler) UploadVideo(c *gin.Context) {
 
 	// Extract audio using ffmpeg (keep this logic here for now, or move to a MediaService)
 	audioPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + ".mp3"
-	cmd := exec.Command("ffmpeg", "-i", videoPath, "-vn", "-acodec", "libmp3lame", "-q:a", "2", audioPath)
-	if err := cmd.Run(); err != nil {
+	if err := extractAudio(c.Request.Context(), videoPath, audioPath); err != nil {
 		_ = h.fileService.RemoveFile(videoPath)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to extract audio from video"})
 		return
@@ -437,37 +412,7 @@ func (h *Handler) UploadVideo(c *gin.Context) {
 	// TODO: Make this configurable? Some users might want to keep the video.
 	_ = h.fileService.RemoveFile(videoPath)
 
-	// Check for auto-transcription (same logic as UploadAudio)
-	if userID, exists := c.Get("user_id"); exists {
-		user, err := h.userService.GetUser(c.Request.Context(), userID.(uint))
-		if err == nil && user.AutoTranscriptionEnabled {
-			var profile *models.TranscriptionProfile
-			if user.DefaultProfileID != nil {
-				profile, _ = h.profileRepo.FindByID(c.Request.Context(), *user.DefaultProfileID)
-			}
-			if profile == nil {
-				profile, _ = h.profileRepo.FindDefault(c.Request.Context())
-			}
-			if profile == nil {
-				profiles, _, _ := h.profileRepo.List(c.Request.Context(), 0, 1)
-				if len(profiles) > 0 {
-					profile = &profiles[0]
-				}
-			}
-
-			if profile != nil {
-				job.Parameters = profile.Parameters
-				job.Diarization = profile.Parameters.Diarize
-				job.Status = models.StatusPending
-				if err := h.jobRepo.Update(c.Request.Context(), &job); err == nil {
-					if err := h.taskQueue.EnqueueJob(jobID); err != nil {
-						job.Status = models.StatusUploaded
-						_ = h.jobRepo.Update(c.Request.Context(), &job)
-					}
-				}
-			}
-		}
-	}
+	h.queueAfterImport(c, &job, requested, transcribeChoice(c))
 
 	c.JSON(http.StatusOK, job)
 }
@@ -890,6 +835,7 @@ func (h *Handler) GetTranscript(c *gin.Context) {
 		"transcript": transcript,
 		"status":     job.Status,
 		"available":  true,
+		"edited":     job.OriginalTranscript != nil,
 		"created_at": job.CreatedAt,
 		"updated_at": job.UpdatedAt,
 	})
@@ -903,7 +849,7 @@ func (h *Handler) GetTranscript(c *gin.Context) {
 // @Param limit query int false "Items per page" default(10)
 // @Param sort_by query string false "Sort By"
 // @Param sort_order query string false "Sort Order (asc/desc)"
-// @Param status query string false "Filter by status"
+// @Param status query string false "Comma-separated job statuses to include (uploaded, pending, processing, completed, failed)"
 // @Param q query string false "Search in title and audio filename"
 // @Param updated_after query string false "Filter by updated_at > timestamp (RFC3339)"
 // @Success 200 {object} map[string]interface{}
@@ -928,7 +874,16 @@ func (h *Handler) ListTranscriptionJobs(c *gin.Context) {
 		}
 	}
 
-	jobs, total, err := h.jobRepo.ListWithParams(c.Request.Context(), offset, limit, sortBy, sortOrder, searchQuery, updatedAfter)
+	// status=uploaded,failed filters by one or more job statuses
+	var statuses []models.JobStatus
+	for _, s := range strings.Split(c.Query("status"), ",") {
+		switch st := models.JobStatus(strings.TrimSpace(s)); st {
+		case models.StatusUploaded, models.StatusPending, models.StatusProcessing, models.StatusCompleted, models.StatusFailed:
+			statuses = append(statuses, st)
+		}
+	}
+
+	jobs, total, err := h.jobRepo.ListWithParams(c.Request.Context(), offset, limit, sortBy, sortOrder, searchQuery, updatedAfter, statuses...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list jobs"})
 		return
@@ -2578,114 +2533,31 @@ func (h *Handler) DownloadFromYouTube(c *gin.Context) {
 		return
 	}
 
-	// Create upload directory
-	uploadDir := h.config.UploadDir
-	if err := os.MkdirAll(uploadDir, 0755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
+	profileID := ""
+	if req.ProfileID != nil {
+		profileID = *req.ProfileID
+	}
+	requested, ok := h.requestedProfile(c, profileID)
+	if !ok {
 		return
 	}
 
-	// Generate unique job ID and filename
-	jobID := uuid.New().String()
-	filename := fmt.Sprintf("%s.%%(ext)s", jobID)
-	filePath := filepath.Join(uploadDir, filename)
+	title := ""
+	if req.Title != nil {
+		title = strings.TrimSpace(*req.Title)
+	}
 
-	// Get video title if not provided
-	var title string
-	if req.Title != nil && *req.Title != "" {
-		title = *req.Title
-	} else {
-		// Get title first using standalone yt-dlp
-		titleStart := time.Now()
-		cmd := exec.Command("yt-dlp", "--get-title", req.URL)
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		err := cmd.Run()
-		if err != nil {
-			title = "YouTube Audio"
-			logger.Warn("Failed to get YouTube title", "url", req.URL, "error", err.Error(), "duration", time.Since(titleStart))
-		} else {
-			title = strings.TrimSpace(out.String())
-			logger.Info("YouTube title retrieved", "title", title, "duration", time.Since(titleStart))
+	job, details, err := h.downloadYouTubeJob(c.Request.Context(), req.URL, title)
+	if err != nil {
+		resp := gin.H{"error": err.Error()}
+		if details != "" {
+			resp["details"] = details
 		}
-	}
-
-	// Download audio using yt-dlp in Python environment
-	logger.Info("Starting YouTube download", "url", req.URL, "job_id", jobID)
-	downloadStart := time.Now()
-
-	// Executing yt-dlp directly (standalone binary)
-	ytDlpCmd := exec.Command("yt-dlp",
-		"--extract-audio",
-		"--audio-format", "mp3",
-		"--audio-quality", "0", // best quality
-		"--output", filePath,
-		"--no-playlist",
-		req.URL,
-	)
-
-	// Execute download and capture stderr for better error messages
-	var stderr bytes.Buffer
-	ytDlpCmd.Stderr = &stderr
-
-	if err := ytDlpCmd.Run(); err != nil {
-		stderrOutput := stderr.String()
-		logger.Error("YouTube download failed",
-			"url", req.URL,
-			"job_id", jobID,
-			"error", err.Error(),
-			"stderr", stderrOutput,
-			"duration", time.Since(downloadStart))
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   fmt.Sprintf("Failed to download YouTube audio: %v", err),
-			"details": stderrOutput,
-		})
+		c.JSON(http.StatusInternalServerError, resp)
 		return
 	}
 
-	// Find the actual downloaded file (yt-dlp changes the extension)
-	pattern := fmt.Sprintf("%s.*", jobID)
-	matches, err := filepath.Glob(filepath.Join(uploadDir, pattern))
-	if err != nil || len(matches) == 0 {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Downloaded file not found"})
-		return
-	}
-
-	actualFilePath := matches[0]
-
-	// Get file size for performance logging
-	fileInfo, err := os.Stat(actualFilePath)
-	if err == nil {
-		fileSizeMB := float64(fileInfo.Size()) / 1024 / 1024
-		logger.Info("YouTube download completed",
-			"url", req.URL,
-			"job_id", jobID,
-			"file_path", actualFilePath,
-			"file_size_mb", fmt.Sprintf("%.2f", fileSizeMB),
-			"duration", time.Since(downloadStart))
-	}
-
-	// Create transcription record
-	job := models.TranscriptionJob{
-		ID:        jobID,
-		AudioPath: actualFilePath,
-		Status:    models.StatusUploaded,
-	}
-
-	// Set title
-	if title != "" {
-		job.Title = &title
-	}
-
-	// Save to database
-	if err := h.jobRepo.Create(c.Request.Context(), &job); err != nil {
-		// Clean up downloaded file on database error
-		os.Remove(actualFilePath)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save transcription record"})
-		return
-	}
-
+	h.queueAfterImport(c, job, requested, req.Transcribe)
 	c.JSON(http.StatusOK, job)
 }
 

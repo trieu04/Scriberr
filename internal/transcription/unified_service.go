@@ -14,6 +14,7 @@ import (
 	"scriberr/internal/models"
 	"scriberr/internal/repository"
 	"scriberr/internal/sse"
+	"scriberr/internal/transcriptedit"
 	"scriberr/internal/transcription/interfaces"
 	"scriberr/internal/transcription/pipeline"
 	"scriberr/internal/transcription/registry"
@@ -331,6 +332,7 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 
 	// Save results to database
 	if transcriptResult != nil {
+		applyTextReplacements(transcriptResult, transcriptedit.ParseRules(job.Parameters.TextReplacements))
 		if err := u.saveTranscriptionResults(job.ID, transcriptResult); err != nil {
 			return fmt.Errorf("failed to save transcription results: %w", err)
 		}
@@ -877,6 +879,20 @@ func (u *UnifiedTranscriptionService) findBestSpeakerForSegment(start, end float
 	}
 
 	return bestSpeaker
+}
+
+// applyTextReplacements runs the profile's replacement rules over the result.
+func applyTextReplacements(result *interfaces.TranscriptResult, rules []transcriptedit.Rule) {
+	if result == nil || len(rules) == 0 {
+		return
+	}
+	result.Text = transcriptedit.ApplyRules(result.Text, rules)
+	for i := range result.Segments {
+		result.Segments[i].Text = transcriptedit.ApplyRules(result.Segments[i].Text, rules)
+	}
+	for i := range result.WordSegments {
+		result.WordSegments[i].Word = transcriptedit.ApplyRules(result.WordSegments[i].Word, rules)
+	}
 }
 
 // saveTranscriptionResults saves the transcription results to the database

@@ -7,10 +7,10 @@ import {
 	Music,
 	FileAudio,
 	Wand2,
-	Check,
 	AlertCircle,
-	Clock,
-	X
+	X,
+	RotateCcw,
+	Plus,
 } from "lucide-react";
 import { WandAdvancedIcon } from "@/components/icons/WandAdvancedIcon";
 // Checkbox removed
@@ -37,6 +37,8 @@ import { TranscribeDDialog } from "@/components/TranscribeDDialog";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import { useAudioListInfinite, type AudioFile } from "@/features/transcription/hooks/useAudioFiles";
+import { useGlobalUpload } from "@/contexts/GlobalUploadContext";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranscriptionEvents } from "@/features/transcription/hooks/useTranscriptionEvents";
 
 const JobStatusMonitor = memo(function JobStatusMonitor({ jobId }: { jobId: string }) {
@@ -50,6 +52,16 @@ import { SwipeableItem } from "@/components/ui/swipeable-item";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
 
 
+
+const STATUS_FILTERS = [
+	{ id: "all", label: "All", status: undefined },
+	{ id: "ready", label: "Not transcribed", status: "uploaded" },
+	{ id: "active", label: "In progress", status: "pending,processing" },
+	{ id: "done", label: "Done", status: "completed" },
+	{ id: "failed", label: "Failed", status: "failed" },
+] as const;
+
+type StatusFilterId = typeof STATUS_FILTERS[number]["id"];
 
 interface AudioFilesTableProps {
 	refreshTrigger?: number; // Optional now, kept for compatibility during refactor
@@ -68,6 +80,9 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 		{ id: "created_at", desc: true }
 	];
 	const [globalFilter, setGlobalFilter] = useState("");
+	const [statusFilter, setStatusFilter] = useState<StatusFilterId>("all");
+	const { openImport } = useGlobalUpload();
+	const queryClient = useQueryClient();
 
 	// Query
 	const {
@@ -80,6 +95,7 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 	} = useAudioListInfinite({
 		limit: 20, // Fetch 20 items per page
 		search: globalFilter,
+		status: STATUS_FILTERS.find((f) => f.id === statusFilter)?.status,
 		sortBy: sorting[0]?.id,
 		sortOrder: sorting[0]?.desc ? 'desc' : 'asc'
 	});
@@ -234,6 +250,8 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 	const [transcriptionLoading, setTranscriptionLoading] = useState(false);
 	const [killingJobs, setKillingJobs] = useState<Set<string>>(new Set());
 	const [transcribeDDialogOpen, setTranscribeDDialogOpen] = useState(false);
+	// Settings the "Customize" button carries over into the full form
+	const [customizeParams, setCustomizeParams] = useState<WhisperXParams | undefined>(undefined);
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const [trackProgress, setTrackProgress] = useState<Record<string, any>>({});
 
@@ -300,6 +318,15 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 	// Handle transcribe action - opens configuration dialog
 	const handleTranscribeClick = useCallback((jobId: string) => {
 		setSelectedJobId(jobId);
+		setCustomizeParams(undefined);
+		setConfigDialogOpen(true);
+	}, []);
+
+	// "Customize" in the Transcribe dialog: same file, full settings form,
+	// starting from the profile that was picked
+	const handleCustomize = useCallback((params?: WhisperXParams) => {
+		setCustomizeParams(params);
+		setTranscribeDDialogOpen(false);
 		setConfigDialogOpen(true);
 	}, []);
 
@@ -541,7 +568,21 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 	}, [rowSelection, getAuthHeaders, refetch]);
 
 	// Modified handlers to support bulk actions
-	const onStartTranscribe = (params: WhisperXParams) => {
+	const onStartTranscribe = async (payload: WhisperXParams & { saveAsProfileName?: string }) => {
+		const { saveAsProfileName, ...params } = payload;
+		if (saveAsProfileName) {
+			const res = await fetch("/api/v1/profiles", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+				body: JSON.stringify({ name: saveAsProfileName, parameters: params }),
+			});
+			if (!res.ok) {
+				const data = await res.json().catch(() => ({}));
+				alert(`Couldn't save the profile: ${data.error || res.status}. The transcription was not started.`);
+				return;
+			}
+			queryClient.invalidateQueries({ queryKey: ["transcriptionProfiles"] });
+		}
 		if (Object.keys(rowSelection).length > 0) {
 			handleBulkTranscribe(params);
 		} else {
@@ -631,77 +672,36 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 			);
 		}
 
+		const pill = (label: string, tone: string, extra?: React.ReactNode, tip?: string) => {
+			const el = (
+				<span className={cn("inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap", tone)}>
+					{extra}
+					{label}
+				</span>
+			);
+			if (!tip) return el;
+			return (
+				<Tooltip>
+					<TooltipTrigger asChild>{el}</TooltipTrigger>
+					<TooltipContent className="max-w-xs">{tip}</TooltipContent>
+				</Tooltip>
+			);
+		};
+
 		switch (status) {
 			case "completed":
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="cursor-help text-emerald-500">
-								<Check className="h-5 w-5" strokeWidth={2.5} />
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Completed</TooltipContent>
-					</Tooltip>
-				);
+				return pill("Done", "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400");
 			case "processing":
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="cursor-help text-amber-500">
-								<Loader2 className="h-4 w-4 animate-spin" strokeWidth={2.5} />
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Processing</TooltipContent>
-					</Tooltip>
-				);
+				return pill("Transcribing", "bg-amber-500/10 text-amber-600 dark:text-amber-400", <Loader2 className="h-3 w-3 animate-spin" />);
 			case "failed":
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="cursor-help text-red-500">
-								<AlertCircle className="h-5 w-5" strokeWidth={2.5} />
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Failed</TooltipContent>
-					</Tooltip>
-				);
+				return pill("Failed", "bg-red-500/10 text-red-600 dark:text-red-400", <AlertCircle className="h-3 w-3" />, file.error_message || "Transcription failed");
 			case "pending": {
 				const position = queuePositions[file.id];
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="flex items-center gap-1.5 cursor-help">
-								<div className="flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 text-[10px] font-bold shadow-sm whitespace-nowrap">
-									#{position || "-"}
-								</div>
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Queue Position: #{position}</TooltipContent>
-					</Tooltip>
-				);
+				return pill(position ? `Queued #${position}` : "Queued", "bg-[var(--bg-main)] text-[var(--text-secondary)] border border-[var(--border-subtle)]");
 			}
 			case "uploaded":
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="cursor-help text-gray-300">
-								<Clock className="h-4 w-4" />
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Uploaded (Ready to Transcribe)</TooltipContent>
-					</Tooltip>
-				);
 			default:
-				return (
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<div className="cursor-help text-gray-300">
-								<Clock className="h-4 w-4" />
-							</div>
-						</TooltipTrigger>
-						<TooltipContent>Unknown Status</TooltipContent>
-					</Tooltip>
-				);
+				return pill("Not transcribed", "bg-[var(--bg-main)] text-[var(--text-tertiary)] border border-dashed border-[var(--border-subtle)]");
 		}
 	}, [trackProgress, queuePositions]);
 
@@ -739,6 +739,24 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 					onChange={(value) => setGlobalFilter(String(value))}
 					className="w-full sm:w-80 shadow-sm border-transparent focus:border-[var(--brand-solid)] bg-white dark:bg-zinc-900"
 				/>
+				<div className="flex flex-wrap gap-1.5 w-full sm:w-auto" role="group" aria-label="Filter by status">
+					{STATUS_FILTERS.map((f) => (
+						<button
+							key={f.id}
+							type="button"
+							onClick={() => setStatusFilter(f.id)}
+							aria-pressed={statusFilter === f.id}
+							className={cn(
+								"px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer",
+								statusFilter === f.id
+									? "bg-[var(--brand-solid)] text-white border-transparent"
+									: "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]",
+							)}
+						>
+							{f.label}
+						</button>
+					))}
+				</div>
 			</div>
 
 			{/* List Container */}
@@ -753,10 +771,22 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 						<div className="p-4 bg-[var(--bg-main)] rounded-full mb-4">
 							<Music className="h-8 w-8 text-[var(--text-tertiary)]" />
 						</div>
-						<h3 className="text-lg font-medium text-[var(--text-primary)]">No recordings found</h3>
+						<h3 className="text-lg font-medium text-[var(--text-primary)]">
+							{globalFilter || statusFilter !== "all" ? "Nothing matches" : "No recordings yet"}
+						</h3>
 						<p className="text-[var(--text-secondary)] max-w-sm mt-2">
-							Upload an audio file or start a recording to get started.
+							{globalFilter || statusFilter !== "all"
+								? "Try another search or filter."
+								: "Import a file, a Google Drive or YouTube link, or record a meeting. You can also drop files anywhere on this page."}
 						</p>
+						{!globalFilter && statusFilter === "all" && (
+							<Button
+								onClick={() => openImport()}
+								className="mt-5 gap-1.5 rounded-xl text-white cursor-pointer bg-gradient-to-r from-[#FFAB40] to-[#FF3D00] hover:opacity-90"
+							>
+								<Plus className="h-4 w-4" /> Import
+							</Button>
+						)}
 					</div>
 				) : (
 					<div className="space-y-3">
@@ -806,42 +836,26 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 									</div>
 
 									{/* Right: Cluster (Actions • Status) */}
-									<div className="flex items-center gap-6">
+									<div className="flex items-center gap-3 sm:gap-4">
 										{/* Desktop Actions (Hover) - Hidden on mobile */}
 										<div
 											className="hidden md:flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
 											onClick={(e) => e.stopPropagation()}
 										>
 											{(file.status !== "processing" && file.status !== "pending") && (
-												<>
-													<Tooltip>
-														<TooltipTrigger asChild>
-															<Button
-																variant="ghost"
-																size="icon"
-																onClick={() => handleTranscribeDClick(file.id)}
-																className="h-9 w-9 rounded-lg text-gray-400 hover:text-[var(--brand-solid)] hover:bg-orange-50 cursor-pointer transition-colors"
-															>
-																<Wand2 className="h-5 w-5" strokeWidth={2} />
-															</Button>
-														</TooltipTrigger>
-														<TooltipContent>Transcribe</TooltipContent>
-													</Tooltip>
-
-													<Tooltip>
-														<TooltipTrigger asChild>
-															<Button
-																variant="ghost"
-																size="icon"
-																onClick={() => handleTranscribeClick(file.id)}
-																className="h-9 w-9 rounded-lg text-gray-400 hover:text-[var(--brand-solid)] hover:bg-orange-50 cursor-pointer transition-colors"
-															>
-																<WandAdvancedIcon className="h-5 w-5" strokeWidth={2} />
-															</Button>
-														</TooltipTrigger>
-														<TooltipContent>Transcribe (Advanced)</TooltipContent>
-													</Tooltip>
-												</>
+												<Tooltip>
+													<TooltipTrigger asChild>
+														<Button
+															variant="ghost"
+															size="icon"
+															onClick={() => handleTranscribeClick(file.id)}
+															className="h-9 w-9 rounded-lg text-gray-400 hover:text-[var(--brand-solid)] hover:bg-orange-50 cursor-pointer transition-colors"
+														>
+															<WandAdvancedIcon className="h-5 w-5" strokeWidth={2} />
+														</Button>
+													</TooltipTrigger>
+													<TooltipContent>Transcribe with custom settings</TooltipContent>
+												</Tooltip>
 											)}
 
 											{(file.status === "processing" || file.status === "pending") ? (
@@ -875,8 +889,21 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 											)}
 										</div>
 
-										{/* Status Icon */}
-										<div className="flex items-center justify-center w-6">
+										{/* Main action for the file's state */}
+										{(file.status === "uploaded" || file.status === "failed") && (
+											<Button
+												size="sm"
+												variant="outline"
+												onClick={(e) => { e.stopPropagation(); handleTranscribeDClick(file.id); }}
+												className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg border-[var(--border-subtle)] text-[var(--text-primary)] hover:text-[var(--brand-solid)] hover:border-[var(--brand-solid)]/50 cursor-pointer"
+											>
+												{file.status === "failed" ? <RotateCcw className="h-3.5 w-3.5" /> : <Wand2 className="h-3.5 w-3.5" />}
+												{file.status === "failed" ? "Retry" : "Transcribe"}
+											</Button>
+										)}
+
+										{/* Status */}
+										<div className="flex items-center justify-end min-w-[96px]">
 											{getStatusIcon(file)}
 										</div>
 									</div>
@@ -1015,13 +1042,18 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 				open={configDialogOpen}
 				onOpenChange={setConfigDialogOpen}
 				onStartTranscription={onStartTranscribe}
-				loading={transcriptionLoading}
+				loading={transcriptionLoading || bulkActionLoading}
+				initialParams={customizeParams}
+				isMultiTrack={!!data.find((j) => j.id === selectedJobId)?.is_multi_track}
+				allowSaveAsProfile
 			/>
 			<TranscribeDDialog
 				open={transcribeDDialogOpen}
 				onOpenChange={setTranscribeDDialogOpen}
 				onStartTranscription={onStartTranscribeWithProfile}
-				loading={transcriptionLoading}
+				onCustomize={handleCustomize}
+				loading={transcriptionLoading || bulkActionLoading}
+				multiTrack={selectedCount > 0 ? undefined : !!data.find((j) => j.id === selectedJobId)?.is_multi_track}
 			/>
 
 			{/* Stop Transcription Dialog */}

@@ -10,75 +10,30 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Loader2, Check, XCircle } from "lucide-react";
+import { Loader2, Check, XCircle, ArrowLeft, AlertTriangle, Plus, Trash2, ArrowRight } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import {
     FormField, Section, InfoBanner, SelectField, SwitchField, SliderField, AdvancedAccordion,
     inputClassName,
 } from "@/components/transcription/FormHelpers";
+import { parseRules, serializeRules, type ReplaceRule } from "@/lib/textEdit";
+import {
+    DEFAULT_PARAMS, LANGUAGES, PROFILE_PRESETS, paramsFromPreset, summarizeParams, checkParams,
+    type WhisperXParams,
+} from "@/lib/profiles";
+
+export type { WhisperXParams };
 
 // ============================================================================
 // Types & Constants
 // ============================================================================
 
-export interface WhisperXParams {
-    model_family: string;
-    model: string;
-    model_cache_only: boolean;
-    model_dir?: string;
-    device: string;
-    device_index: number;
-    batch_size: number;
-    compute_type: string;
-    threads: number;
-    output_format: string;
-    verbose: boolean;
-    task: string;
-    language?: string;
-    align_model?: string;
-    interpolate_method: string;
-    no_align: boolean;
-    return_char_alignments: boolean;
-    vad_method: string;
-    vad_onset: number;
-    vad_offset: number;
-    chunk_size: number;
-    diarize: boolean;
-    min_speakers?: number;
-    max_speakers?: number;
-    diarize_model: string;
-    speaker_embeddings: boolean;
-    temperature: number;
-    best_of: number;
-    beam_size: number;
-    patience: number;
-    length_penalty: number;
-    suppress_tokens?: string;
-    suppress_numerals: boolean;
-    initial_prompt?: string;
-    condition_on_previous_text: boolean;
-    fp16: boolean;
-    temperature_increment_on_fallback: number;
-    compression_ratio_threshold: number;
-    logprob_threshold: number;
-    no_speech_threshold: number;
-    max_line_width?: number;
-    max_line_count?: number;
-    highlight_words: boolean;
-    segment_resolution: string;
-    hf_token?: string;
-    print_progress: boolean;
-    attention_context_left: number;
-    attention_context_right: number;
-    is_multi_track_enabled: boolean;
-    api_key?: string;
-    max_new_tokens?: number;
-}
 
 interface TranscriptionConfigDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    onStartTranscription: (params: WhisperXParams & { profileName?: string; profileDescription?: string }) => void;
+    onStartTranscription: (params: WhisperXParams & { profileName?: string; profileDescription?: string; saveAsProfileName?: string }) => void;
     loading?: boolean;
     isProfileMode?: boolean;
     initialParams?: WhisperXParams;
@@ -86,116 +41,20 @@ interface TranscriptionConfigDialogProps {
     initialDescription?: string;
     isMultiTrack?: boolean;
     title?: string;
+    /** Profile mode: editing an existing profile (changes the title) */
+    isEditing?: boolean;
+    /** Profile mode: start by picking a preset */
+    showPresets?: boolean;
+    /** Transcribe mode: offer to save the settings as a new profile */
+    allowSaveAsProfile?: boolean;
 }
 
-const DEFAULT_PARAMS: WhisperXParams = {
-    model_family: "whisper",
-    model: "small",
-    model_cache_only: false,
-    device: "cpu",
-    device_index: 0,
-    batch_size: 8,
-    compute_type: "float32",
-    threads: 0,
-    output_format: "all",
-    verbose: true,
-    task: "transcribe",
-    interpolate_method: "nearest",
-    no_align: false,
-    return_char_alignments: false,
-    vad_method: "pyannote",
-    vad_onset: 0.5,
-    vad_offset: 0.363,
-    chunk_size: 30,
-    diarize: false,
-    diarize_model: "pyannote",
-    speaker_embeddings: false,
-    temperature: 0,
-    best_of: 5,
-    beam_size: 5,
-    patience: 1.0,
-    length_penalty: 1.0,
-    suppress_numerals: false,
-    condition_on_previous_text: false,
-    fp16: true,
-    temperature_increment_on_fallback: 0.2,
-    compression_ratio_threshold: 2.4,
-    logprob_threshold: -1.0,
-    no_speech_threshold: 0.6,
-    highlight_words: false,
-    segment_resolution: "sentence",
-    print_progress: false,
-    attention_context_left: 256,
-    attention_context_right: 256,
-    is_multi_track_enabled: false,
-    api_key: "",
-};
 
 const WHISPER_MODELS = [
     "tiny", "tiny.en", "base", "base.en", "small", "small.en",
     "medium", "medium.en", "large", "large-v1", "large-v2", "large-v3"
 ];
 
-const LANGUAGES = [
-    { value: "auto", label: "Auto-detect" },
-    { value: "af", label: "Afrikaans" },
-    { value: "ar", label: "Arabic" },
-    { value: "hy", label: "Armenian" },
-    { value: "az", label: "Azerbaijani" },
-    { value: "be", label: "Belarusian" },
-    { value: "bs", label: "Bosnian" },
-    { value: "bg", label: "Bulgarian" },
-    { value: "ca", label: "Catalan" },
-    { value: "zh", label: "Chinese" },
-    { value: "hr", label: "Croatian" },
-    { value: "cs", label: "Czech" },
-    { value: "da", label: "Danish" },
-    { value: "nl", label: "Dutch" },
-    { value: "en", label: "English" },
-    { value: "et", label: "Estonian" },
-    { value: "fi", label: "Finnish" },
-    { value: "fr", label: "French" },
-    { value: "gl", label: "Galician" },
-    { value: "de", label: "German" },
-    { value: "el", label: "Greek" },
-    { value: "he", label: "Hebrew" },
-    { value: "hi", label: "Hindi" },
-    { value: "hu", label: "Hungarian" },
-    { value: "is", label: "Icelandic" },
-    { value: "id", label: "Indonesian" },
-    { value: "it", label: "Italian" },
-    { value: "ja", label: "Japanese" },
-    { value: "kn", label: "Kannada" },
-    { value: "kk", label: "Kazakh" },
-    { value: "ko", label: "Korean" },
-    { value: "lv", label: "Latvian" },
-    { value: "lt", label: "Lithuanian" },
-    { value: "mk", label: "Macedonian" },
-    { value: "ms", label: "Malay" },
-    { value: "mr", label: "Marathi" },
-    { value: "mi", label: "Maori" },
-    { value: "ne", label: "Nepali" },
-    { value: "no", label: "Norwegian" },
-    { value: "fa", label: "Persian" },
-    { value: "pl", label: "Polish" },
-    { value: "pt", label: "Portuguese" },
-    { value: "ro", label: "Romanian" },
-    { value: "ru", label: "Russian" },
-    { value: "sr", label: "Serbian" },
-    { value: "sk", label: "Slovak" },
-    { value: "sl", label: "Slovenian" },
-    { value: "es", label: "Spanish" },
-    { value: "sw", label: "Swahili" },
-    { value: "sv", label: "Swedish" },
-    { value: "tl", label: "Tagalog" },
-    { value: "ta", label: "Tamil" },
-    { value: "th", label: "Thai" },
-    { value: "tr", label: "Turkish" },
-    { value: "uk", label: "Ukrainian" },
-    { value: "ur", label: "Urdu" },
-    { value: "vi", label: "Vietnamese" },
-    { value: "cy", label: "Welsh" },
-];
 
 const CANARY_LANGUAGES = [
     { value: "en", label: "English" },
@@ -237,10 +96,16 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
     initialDescription = "",
     isMultiTrack = false,
     title,
+    isEditing,
+    showPresets = false,
+    allowSaveAsProfile = false,
 }: TranscriptionConfigDialogProps) {
     const [params, setParams] = useState<WhisperXParams>(DEFAULT_PARAMS);
     const [profileName, setProfileName] = useState("");
     const [profileDescription, setProfileDescription] = useState("");
+    const [step, setStep] = useState<"preset" | "form">("form");
+    const [saveAsProfile, setSaveAsProfile] = useState(false);
+    const [saveAsName, setSaveAsName] = useState("");
 
     // OpenAI validation state
     const [isValidating, setIsValidating] = useState(false);
@@ -260,8 +125,26 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
             });
             setProfileName(initialName);
             setProfileDescription(initialDescription);
+            setStep(showPresets && isProfileMode ? "preset" : "form");
+            setSaveAsProfile(false);
+            setSaveAsName("");
         }
-    }, [open, initialParams, initialName, initialDescription, isMultiTrack]);
+    }, [open, initialParams, initialName, initialDescription, isMultiTrack, showPresets, isProfileMode]);
+
+    const choosePreset = (presetId: string) => {
+        const preset = PROFILE_PRESETS.find((p) => p.id === presetId);
+        if (!preset) return;
+        const next = paramsFromPreset(preset);
+        setParams({ ...next, is_multi_track_enabled: isMultiTrack, diarize: isMultiTrack ? false : next.diarize });
+        if (preset.id !== "blank" && !profileName.trim()) {
+            setProfileName(preset.name);
+            setProfileDescription(preset.description);
+        }
+        setStep("form");
+    };
+
+    const checks = checkParams(params);
+    const chips = summarizeParams(params);
 
     const updateParam = <K extends keyof WhisperXParams>(key: K, value: WhisperXParams[K]) => {
         setParams(prev => {
@@ -300,15 +183,18 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
     };
 
     const handleSubmit = () => {
+        if (checks.errors.length > 0) return;
         if (isProfileMode) {
             onStartTranscription({ ...params, profileName, profileDescription });
+        } else if (allowSaveAsProfile && saveAsProfile && saveAsName.trim()) {
+            onStartTranscription({ ...params, saveAsProfileName: saveAsName.trim() });
         } else {
             onStartTranscription(params);
         }
     };
 
     const dialogTitle = title || (isProfileMode
-        ? (initialName ? `Edit "${initialName}"` : "New Transcription Profile")
+        ? ((isEditing ?? !!initialName) ? `Edit "${initialName}"` : "New profile")
         : "Transcription Settings"
     );
 
@@ -324,12 +210,44 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
                         {dialogTitle}
                     </DialogTitle>
                     <DialogDescription className="text-[var(--text-secondary)] text-sm mt-1">
-                        {isProfileMode
-                            ? "Configure and save your transcription settings."
-                            : "Choose a model and configure transcription parameters."
+                        {step === "preset"
+                            ? "Start from a preset. You can change every setting on the next step."
+                            : isProfileMode
+                                ? "Configure and save your transcription settings."
+                                : "Choose a model and configure transcription parameters."
                         }
                     </DialogDescription>
+                    {step === "form" && chips.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-2" aria-label="Summary of these settings">
+                            {chips.map((chip) => (
+                                <span key={chip} className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--brand-light)] text-[var(--brand-solid)]">
+                                    {chip}
+                                </span>
+                            ))}
+                        </div>
+                    )}
                 </DialogHeader>
+
+                {step === "preset" ? (
+                    <div className="flex-1 overflow-y-auto px-6 py-6 grid gap-3 sm:grid-cols-2">
+                        {PROFILE_PRESETS.map((preset) => (
+                            <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => choosePreset(preset.id)}
+                                className="text-left p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-main)] hover:border-[var(--brand-solid)]/60 transition-colors cursor-pointer space-y-2"
+                            >
+                                <div className="font-medium text-sm text-[var(--text-primary)]">{preset.name}</div>
+                                <div className="text-xs text-[var(--text-secondary)]">{preset.description}</div>
+                                <div className="flex flex-wrap gap-1">
+                                    {summarizeParams(paramsFromPreset(preset)).map((chip) => (
+                                        <span key={chip} className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-tertiary)]">{chip}</span>
+                                    ))}
+                                </div>
+                            </button>
+                        ))}
+                    </div>
+                ) : (<>
 
                 {/* Scrollable Content */}
                 <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
@@ -403,10 +321,51 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
                     {params.model_family === "mistral_voxtral" && (
                         <VoxtralConfig params={params} updateParam={updateParam} />
                     )}
+
+                    <TranscriptFixesSection params={params} updateParam={updateParam} />
                 </div>
+
+                {/* Checks and "save as profile" */}
+                {(checks.errors.length > 0 || checks.warnings.length > 0 || (allowSaveAsProfile && !isProfileMode)) && (
+                    <div className="px-6 py-3 border-t border-[var(--border-subtle)] space-y-2">
+                        {checks.errors.map((msg) => (
+                            <p key={msg} className="flex gap-2 text-xs text-[var(--error)]"><XCircle className="h-4 w-4 shrink-0" />{msg}</p>
+                        ))}
+                        {checks.warnings.map((msg) => (
+                            <p key={msg} className="flex gap-2 text-xs text-[var(--warning)]"><AlertTriangle className="h-4 w-4 shrink-0" />{msg}</p>
+                        ))}
+                        {allowSaveAsProfile && !isProfileMode && (
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                <label className="flex items-center gap-2 text-sm text-[var(--text-primary)] cursor-pointer shrink-0">
+                                    <Checkbox checked={saveAsProfile} onCheckedChange={(v) => setSaveAsProfile(v === true)} />
+                                    Save as a new profile
+                                </label>
+                                {saveAsProfile && (
+                                    <Input
+                                        value={saveAsName}
+                                        onChange={(e) => setSaveAsName(e.target.value)}
+                                        placeholder="Profile name"
+                                        aria-label="New profile name"
+                                        className={`${inputClassName} h-9`}
+                                    />
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
+                </>)}
 
                 {/* Footer */}
                 <DialogFooter className="px-6 py-4 border-t border-[var(--border-subtle)] gap-3 sm:gap-2">
+                    {step === "form" && showPresets && isProfileMode && (
+                        <Button
+                            variant="ghost"
+                            onClick={() => setStep("preset")}
+                            className="rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-main)] cursor-pointer sm:mr-auto gap-1.5"
+                        >
+                            <ArrowLeft className="h-4 w-4" /> Presets
+                        </Button>
+                    )}
                     <Button
                         variant="ghost"
                         onClick={() => onOpenChange(false)}
@@ -414,9 +373,9 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
                     >
                         Cancel
                     </Button>
-                    <Button
+                    {step === "form" && <Button
                         onClick={handleSubmit}
-                        disabled={loading || (isProfileMode && !profileName.trim())}
+                        disabled={loading || checks.errors.length > 0 || (isProfileMode && !profileName.trim()) || (saveAsProfile && !saveAsName.trim())}
                         className="rounded-xl text-white cursor-pointer bg-gradient-to-r from-[#FFAB40] to-[#FF3D00] hover:opacity-90 active:scale-[0.98] transition-all shadow-lg shadow-orange-500/20"
                     >
                         {loading ? (
@@ -425,9 +384,9 @@ export const TranscriptionConfigDialog = memo(function TranscriptionConfigDialog
                                 Starting...
                             </>
                         ) : (
-                            isProfileMode ? "Save Profile" : "Start Transcription"
+                            isProfileMode ? "Save profile" : (saveAsProfile ? "Save and transcribe" : "Transcribe")
                         )}
-                    </Button>
+                    </Button>}
                 </DialogFooter>
             </DialogContent>
         </Dialog>
@@ -531,6 +490,87 @@ interface ConfigProps {
     isMultiTrack?: boolean;
 }
 
+/**
+ * Shared by every model: names the model should spell right, and words to fix
+ * automatically in every transcript made with this configuration.
+ */
+function TranscriptFixesSection({ params, updateParam }: ConfigProps) {
+    const [rules, setRules] = useState<ReplaceRule[]>(() => parseRules(params.text_replacements));
+    // Pick up rules loaded after this section first rendered (e.g. editing a saved profile)
+    const [seen, setSeen] = useState(params.text_replacements);
+    if (params.text_replacements !== seen) {
+        setSeen(params.text_replacements);
+        if (serializeRules(rules) !== params.text_replacements) setRules(parseRules(params.text_replacements));
+    }
+    const usesPrompt = params.model_family === "whisper" || params.model_family === "openai";
+
+    const update = (next: ReplaceRule[]) => {
+        setRules(next);
+        updateParam('text_replacements', serializeRules(next));
+    };
+
+    return (
+        <Section
+            title="Names and corrections"
+            description="Help the transcript get names, products and jargon right."
+        >
+            <FormField
+                label="Vocabulary"
+                optional
+                description={usesPrompt
+                    ? "Names and terms, separated by commas. The model is nudged to spell them this way, and AI cleanup uses them too."
+                    : "Names and terms, separated by commas. This model can't take a word list, but AI cleanup uses it."}
+            >
+                <Textarea
+                    placeholder="e.g. Scriberr, Đà Nẵng, OKR, Kubernetes"
+                    value={params.initial_prompt || ""}
+                    onChange={(e) => updateParam('initial_prompt', e.target.value || undefined)}
+                    className={`${inputClassName} resize-none min-h-[64px]`}
+                    rows={2}
+                />
+            </FormField>
+
+            <FormField
+                label="Fix words automatically"
+                optional
+                description="Every transcript made with this configuration gets these replacements as soon as it finishes. Whole words only, any capitalization."
+            >
+                <div className="space-y-2">
+                    {rules.map((r, i) => (
+                        <div key={i} className="flex items-center gap-2">
+                            <Input
+                                value={r.from} placeholder="Heard as" aria-label={`Rule ${i + 1}: heard as`}
+                                onChange={(e) => update(rules.map((x, k) => (k === i ? { ...x, from: e.target.value } : x)))}
+                                className={`${inputClassName} flex-1`}
+                            />
+                            <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+                            <Input
+                                value={r.to} placeholder="Write as" aria-label={`Rule ${i + 1}: write as`}
+                                onChange={(e) => update(rules.map((x, k) => (k === i ? { ...x, to: e.target.value } : x)))}
+                                className={`${inputClassName} flex-1`}
+                            />
+                            <Button
+                                type="button" variant="ghost" size="icon" aria-label={`Remove rule ${i + 1}`}
+                                onClick={() => update(rules.filter((_, k) => k !== i))}
+                                className="shrink-0 h-9 w-9 text-[var(--text-tertiary)] hover:text-[var(--error)]"
+                            >
+                                <Trash2 className="h-4 w-4" />
+                            </Button>
+                        </div>
+                    ))}
+                    <Button
+                        type="button" variant="outline" size="sm"
+                        onClick={() => setRules([...rules, { from: "", to: "" }])}
+                        className="rounded-full gap-1.5 border-[var(--border-subtle)]"
+                    >
+                        <Plus className="h-4 w-4" /> Add a word
+                    </Button>
+                </div>
+            </FormField>
+        </Section>
+    );
+}
+
 function WhisperConfig({ params, updateParam, isMultiTrack }: ConfigProps) {
     return (
         <div className="space-y-6">
@@ -560,16 +600,6 @@ function WhisperConfig({ params, updateParam, isMultiTrack }: ConfigProps) {
                         <Input type="number" min={0} max={1} step={0.1} value={params.temperature} onChange={(e) => updateParam('temperature', parseFloat(e.target.value) || 0)} className={inputClassName} />
                     </FormField>
                 </div>
-
-                <FormField label="Initial Prompt" description={PARAM_DESCRIPTIONS.initial_prompt} optional>
-                    <Textarea
-                        placeholder="Optional context to guide transcription..."
-                        value={params.initial_prompt || ""}
-                        onChange={(e) => updateParam('initial_prompt', e.target.value || undefined)}
-                        className={`${inputClassName} resize-none min-h-[80px]`}
-                        rows={2}
-                    />
-                </FormField>
 
                 <SwitchField id="suppress_numerals" label="Suppress numerals (write numbers as words)" checked={params.suppress_numerals} onCheckedChange={(v) => updateParam('suppress_numerals', v)} />
 
